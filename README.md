@@ -73,6 +73,18 @@ Install this package's dependencies first (`npm install`) so `@opencode/plugin` 
 | `alwaysAskActions` | `excludeActions` | `[]` | OpenCode permission actions (for example `"shell"` or `"edit"`) that Assisted Permissions never auto-approves. |
 | `debug` | | `false` | Log judge verdicts and failures to the server console with the `[opencode-assisted-permissions]` prefix. |
 
+## Seeing why a request was flagged
+
+The server half sets `Permission.Request.message` with the Assisted Permissions reason (for example
+`Assisted Permissions declined: ...`, `The auto-approval judge could not make a valid recommendation ...`,
+`Assisted Permissions does not review "shell" ...`, or
+`This action is too long to review in full, so it requires explicit approval.`).
+
+OpenCode's TUI permission dialog does not render that `message` field, so the package also exports a TUI part
+(`src/tui.ts`, `./tui`) that listens for `permission.asked` and shows the reason as a warning toast titled
+**Assisted Permissions**. Clients using the permission API can also read the reason from `request.message`.
+The plugin's `debug: true` option logs the same reasons to the server console.
+
 ## Session controls
 
 ### Slash command
