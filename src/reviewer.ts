@@ -19,6 +19,7 @@ import type { JudgeVerdict } from "./verdict.js"
 import { parseJudgeVerdict } from "./verdict.js"
 import type { SessionTracker } from "./tracker.js"
 import { countHumanMessagesBefore } from "./transcript.js"
+import { lowestThinkingVariant } from "./variant.js"
 
 export const ACTION_TOO_LONG_MESSAGE =
   "This action is too long to review in full, so it requires explicit approval."
@@ -420,51 +421,86 @@ export class AssistedPermissionsReviewer {
   }
 
   private async resolveJudgeModel(sessionID: string): Promise<JudgeModelRef | undefined> {
-    if (this.options.model) return this.options.model
+    let base: JudgeModelRef | undefined = this.options.model
 
-    try {
-      const session = await this.ctx.session.get?.({ sessionID })
-      if (
-        session?.model &&
-        typeof session.model.providerID === "string" &&
-        typeof session.model.id === "string" &&
-        session.model.providerID &&
-        session.model.id
-      ) {
-        const model: JudgeModelRef = {
-          providerID: session.model.providerID,
-          id: session.model.id,
-          ...(typeof session.model.variant === "string" && session.model.variant
-            ? { variant: session.model.variant }
-            : {}),
+    if (!base) {
+      try {
+        const session = await this.ctx.session.get?.({ sessionID })
+        if (
+          session?.model &&
+          typeof session.model.providerID === "string" &&
+          typeof session.model.id === "string" &&
+          session.model.providerID &&
+          session.model.id
+        ) {
+          base = {
+            providerID: session.model.providerID,
+            id: session.model.id,
+            ...(typeof session.model.variant === "string" && session.model.variant
+              ? { variant: session.model.variant }
+              : {}),
+          }
         }
-        return model
+      } catch (error) {
+        this.logger("could not resolve the session model", { error: errorMessage(error) })
       }
-    } catch (error) {
-      this.logger("could not resolve the session model", { error: errorMessage(error) })
     }
 
-    try {
-      const fallback = await this.ctx.model?.default?.()
-      const info = fallback?.data
-      if (
-        info &&
-        typeof info.providerID === "string" &&
-        typeof info.id === "string" &&
-        info.providerID &&
-        info.id
-      ) {
-        return {
-          providerID: info.providerID,
-          id: info.id,
-          ...(typeof info.variant === "string" && info.variant ? { variant: info.variant } : {}),
+    if (!base) {
+      try {
+        const fallback = await this.ctx.model?.default?.()
+        const info = fallback?.data
+        if (
+          info &&
+          typeof info.providerID === "string" &&
+          typeof info.id === "string" &&
+          info.providerID &&
+          info.id
+        ) {
+          base = {
+            providerID: info.providerID,
+            id: info.id,
+            ...(typeof info.variant === "string" && info.variant ? { variant: info.variant } : {}),
+          }
         }
+      } catch (error) {
+        this.logger("could not resolve the default model", { error: errorMessage(error) })
       }
-    } catch (error) {
-      this.logger("could not resolve the default model", { error: errorMessage(error) })
     }
 
-    return undefined
+    if (!base) return undefined
+
+    const variant = await this.resolveLowestThinkingVariant(base)
+    if (variant) return { ...base, variant }
+    return base
+  }
+
+  private async resolveLowestThinkingVariant(model: JudgeModelRef): Promise<string | undefined> {
+    try {
+      const listed = await this.ctx.model?.list?.()
+      const models: ReadonlyArray<ModelListEntry> = Array.isArray(listed)
+        ? (listed as ReadonlyArray<ModelListEntry>)
+        : listed && typeof listed === "object" && Array.isArray((listed as { data?: unknown }).data)
+          ? (listed as { data: ReadonlyArray<ModelListEntry> }).data
+          : []
+      const info = models.find(
+        (entry) =>
+          entry &&
+          entry.providerID === model.providerID &&
+          (entry.id === model.id || entry.modelID === model.id),
+      )
+      const lowest = lowestThinkingVariant(info?.variants)
+      if (lowest) {
+        this.logger("using the model's lowest thinking level for the generative judge", {
+          model: `${model.providerID}/${model.id}`,
+          variant: lowest,
+        })
+        return lowest
+      }
+    } catch (error) {
+      this.logger("could not resolve the model's thinking levels", { error: errorMessage(error) })
+    }
+    return model.variant
   }
 
   private async invokeJudge(prompt: string, model: JudgeModelRef | undefined): Promise<string> {

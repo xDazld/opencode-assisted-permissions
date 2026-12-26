@@ -49,6 +49,7 @@ export {
   VERDICT_FORMAT_REMINDER,
 } from "./prompt.js"
 export { parseJudgeVerdict, type JudgeVerdict } from "./verdict.js"
+export { THINKING_LEVEL_ORDER, lowestThinkingVariant, type ThinkingVariant } from "./variant.js"
 export { renderTranscript, truncateText, countHumanMessages, countHumanMessagesBefore } from "./transcript.js"
 export { SessionTracker, type RetainedDecision } from "./tracker.js"
 export {

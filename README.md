@@ -59,7 +59,7 @@ Install this package's dependencies first (`npm install`) so `@opencode/plugin` 
 | Option | Alias | Default | Description |
 | --- | --- | --- | --- |
 | `mode` | `permissionMode`, `defaultPermissionMode` | `"assisted"` | `"assisted"`, `"manual"`, or `"allow-all"`. Invalid values fail closed to `"manual"`. |
-| `model` | `judgeModel` | session's model | Judge model as `{ "providerID": "...", "id": "...", "variant": "..." }` or `"providerID/modelID"` (`"providerID/modelID#variant"` also works). Falls back to `ctx.model.default()` if the session has no model. |
+| `model` | `judgeModel` | session's model | Judge model as `{ "providerID": "...", "id": "...", "variant": "..." }` or `"providerID/modelID"` (`"providerID/modelID#variant"` also works). Falls back to `ctx.model.default()` if the session has no model. The plugin resolves the model's available thinking levels and always uses the lowest one (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) for the generative judge. |
 | `decisionModel` | `judgeDecisionModel` | auto-discovered | Decision model for the Copilot C4 predicate preflight, as `{ "providerID": "...", "id": "..." }` or `"providerID/modelID"`. When omitted, the first enabled model from `ctx.model.list({ types: ["decision"] })` is used; `"off"`/`false` disables the preflight. |
 | `decisionThreshold` | | `0.9` | Probability at or above which a C4 predicate counts as settled true. `1 - decisionThreshold` is the clear cutoff for auto-approval. |
 | `decisionTimeoutMs` | | `15000` | Maximum wait for the decision-model preflight. Timeout falls back to the generative judge. |
@@ -126,7 +126,7 @@ For each permission event in `assisted` mode, the plugin:
    - every predicate at or below `1 - decisionThreshold` → `Assisted Permissions approved: AUTO_APPROVE: The decision model found no risk that needs review.`
    - anything inconclusive, missing, errored or timed out → continue to the generative judge.
 7. Appends the Copilot judge policy, the request JSON, untrusted tool metadata, optional user instructions and the verdict-format reminder.
-8. Calls `ctx.experimental.generate.text` with the judge model (or the deprecated `ctx.generate.text` if that is the only API available).
+8. Resolves the judge model's available thinking levels through `ctx.model.list()` and calls `ctx.experimental.generate.text` with the lowest available variant (or the deprecated `ctx.generate.text` if that is the only API available). The canonical order is `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; if the catalog exposes no variants, any explicitly configured variant is kept, otherwise the model default applies.
 9. Applies the verdict:
    - `ALLOW: ...` → `event.effect = "allow"`, message starts with `Assisted Permissions approved:`.
    - `DENY: ...` → leaves `event.effect = "ask"`, message starts with `Assisted Permissions declined:`.

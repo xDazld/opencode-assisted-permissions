@@ -325,6 +325,104 @@ test("falls back to default model when session has no model, and omits model if 
   assert.equal(second.calls[0]!.model, undefined)
 })
 
+test("generative judge runs on the model's lowest available thinking level", async () => {
+  const { context, calls } = makeContext("ALLOW: safe")
+  ;(context as any).model = {
+    default: context.model?.default,
+    list: async () => ({
+      location: { directory: "/repo" },
+      data: [
+        {
+          id: "judge",
+          providerID: "test",
+          enabled: true,
+          variants: [{ id: "high" }, { id: "low" }, { id: "minimal" }],
+        },
+      ],
+    }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  await reviewer.review(makeEvent())
+  assert.deepEqual(calls[0]!.model, {
+    providerID: "test",
+    id: "judge",
+    variant: "minimal",
+  })
+})
+
+test("explicit judge model overrides to the lowest variant found in the catalog", async () => {
+  const { context, calls } = makeContext("ALLOW: safe")
+  ;(context as any).model = {
+    list: async () => ({
+      location: { directory: "/repo" },
+      data: [
+        {
+          id: "judge",
+          providerID: "acme",
+          enabled: true,
+          variants: [{ id: "max" }, { id: "medium" }, { id: "low" }],
+        },
+      ],
+    }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ model: "acme/judge#high" }),
+  )
+  await reviewer.review(makeEvent())
+  assert.deepEqual(calls[0]!.model, {
+    providerID: "acme",
+    id: "judge",
+    variant: "low",
+  })
+})
+
+test("keeps the configured variant when the model catalog has no variants", async () => {
+  const { context, calls } = makeContext("ALLOW: safe")
+  ;(context as any).model = {
+    default: context.model?.default,
+    list: async () => ({ location: { directory: "/repo" }, data: [] }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ model: "acme/judge#high" }),
+  )
+  await reviewer.review(makeEvent())
+  assert.deepEqual(calls[0]!.model, {
+    providerID: "acme",
+    id: "judge",
+    variant: "high",
+  })
+})
+
+test("decision-model preflight and generative judge share the model catalog correctly", async () => {
+  const { context, calls } = makeContext("ALLOW: generative judge")
+  attachDecisionModel(
+    context,
+    async () => ({ answers: decisionAnswers({ concrete_risk: 0.5 }) }),
+    [{ id: "jev-1.13", providerID: "opencode", enabled: true }],
+    [
+      {
+        id: "judge",
+        providerID: "test",
+        enabled: true,
+        variants: [{ id: "high" }, { id: "medium" }],
+      },
+    ],
+  )
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, true)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0]!.model, {
+    providerID: "test",
+    id: "judge",
+    variant: "medium",
+  })
+})
+
 test("supports the deprecated generate.text API and explicit judge model option", async () => {
   const { context, calls } = makeContext()
   const legacyCalls: unknown[] = []
@@ -361,13 +459,17 @@ function attachDecisionModel(
   context: AssistedPermissionsContext,
   handler: (input: any) => Promise<any>,
   models: ReadonlyArray<any> = [{ id: "jev-1.13", providerID: "opencode", enabled: true }],
+  chatModels: ReadonlyArray<any> = [],
 ) {
   const calls: any[] = []
   ;(context as any).model = {
     default: context.model?.default,
-    list: async (input: { types?: ReadonlyArray<string> }) => {
-      assert.deepEqual(input.types, ["decision"])
-      return { location: { directory: "/repo" }, data: [...models] }
+    list: async (input?: { types?: ReadonlyArray<string> }) => {
+      if (input?.types?.length) {
+        assert.deepEqual(input.types, ["decision"])
+        return { location: { directory: "/repo" }, data: [...models] }
+      }
+      return { location: { directory: "/repo" }, data: [...chatModels] }
     },
   }
   ;(context.experimental!.generate as any).decisions = async (input: any) => {

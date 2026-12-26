@@ -122,6 +122,7 @@ export interface ModelListEntry {
   readonly modelID?: string
   readonly providerID?: string
   readonly enabled?: boolean
+  readonly variants?: ReadonlyArray<{ readonly id?: string }>
 }
 
 export interface AssistedPermissionsContext {
