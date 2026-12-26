@@ -179,15 +179,15 @@ test("rpc status and setMode update per-session mode", async () => {
   const harness = makePluginContext({})
   const cleanup = await plugin.setup(harness.context)
 
-  const before = harness.rpcHandlers.status!({ sessionID: "ses_1" }, {}) as any
+  const before = (await harness.rpcHandlers.status!({ sessionID: "ses_1" }, {})) as any
   assert.equal(before.mode, "assisted")
   assert.equal(before.defaultMode, "assisted")
 
-  const changed = harness.rpcHandlers.setMode!({ sessionID: "ses_1", mode: "manual" }, {}) as any
+  const changed = (await harness.rpcHandlers.setMode!({ sessionID: "ses_1", mode: "manual" }, {})) as any
   assert.equal(changed.mode, "manual")
   assert.equal(changed.defaultMode, "assisted")
 
-  const after = harness.rpcHandlers.status!({ sessionID: "ses_1" }, {}) as any
+  const after = (await harness.rpcHandlers.status!({ sessionID: "ses_1" }, {})) as any
   assert.equal(after.mode, "manual")
   if (typeof cleanup === "function") await cleanup()
 })

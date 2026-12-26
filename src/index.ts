@@ -118,7 +118,7 @@ async function registerRpc(
   if (!ctx.rpc?.register) return undefined
   try {
     return await ctx.rpc.register(AssistedPermissionsApi, {
-      status: (input) => {
+      status: async (input) => {
         const { sessionID } = (input ?? {}) as { sessionID?: string }
         const stats = reviewer.stats()
         return {
@@ -130,7 +130,7 @@ async function registerRpc(
           failed: stats.failed,
         }
       },
-      setMode: (input) => {
+      setMode: async (input) => {
         const { sessionID, mode } = (input ?? {}) as { sessionID?: string; mode: PermissionMode }
         reviewer.setMode(mode, sessionID)
         return {
