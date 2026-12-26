@@ -1,85 +1,72 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import tuiPlugin, { TUI_PLUGIN_ID } from "../src/tui.ts"
+import tuiPlugin, { TUI_PLUGIN_ID } from "../src/tui.tsx"
+import { pendingPermissionReasons } from "../src/tui-reasons.ts"
 
-function makeTuiContext() {
-  const handlers = new Map<string, (event: any) => void>()
-  const toasts: any[] = []
+function makeTuiContext(permissions: any[] = []) {
+  const slots: any[] = []
   const context: any = {
+    theme: {
+      text: {
+        base: "#ffffff",
+        feedback: { warning: { base: "#ffff00" } },
+      },
+    },
     data: {
-      on: (type: string, handler: (event: any) => void) => {
-        handlers.set(type, handler)
-        return () => handlers.delete(type)
+      session: {
+        permission: {
+          list: (_sessionID: string) => permissions,
+        },
       },
     },
     ui: {
-      toast: {
-        show: (toast: any) => toasts.push(toast),
+      slot: (claim: any) => {
+        slots.push(claim)
+        return () => {
+          slots.splice(slots.indexOf(claim), 1)
+        }
       },
     },
   }
-  return { context, handlers, toasts }
+  return { context, slots }
 }
 
 test("tui plugin exposes its id", () => {
   assert.equal(tuiPlugin.id, TUI_PLUGIN_ID)
 })
 
-test("shows a toast with the permission message for assisted permission prompts", async () => {
+test("registers a reason banner directly above the session composer/permission prompt", async () => {
   const harness = makeTuiContext()
   const cleanup = await tuiPlugin.setup(harness.context)
-  const handler = harness.handlers.get("permission.asked")
-  assert.equal(typeof handler, "function")
-
-  handler!({
-    type: "permission.asked",
-    data: {
-      id: "per_1",
-      sessionID: "ses_1",
-      action: "shell",
-      resources: ["rm -rf dist"],
-      message: "Assisted Permissions declined: destructive command needs confirmation",
-    },
-  })
-
-  assert.equal(harness.toasts.length, 1)
-  assert.equal(harness.toasts[0].title, "Assisted Permissions")
-  assert.equal(
-    harness.toasts[0].message,
-    "Assisted Permissions declined: destructive command needs confirmation",
-  )
-  assert.equal(harness.toasts[0].variant, "warning")
-  assert.equal(harness.toasts[0].sessionID, "ses_1")
+  assert.equal(harness.slots.length, 1)
+  assert.equal(harness.slots[0].append, "session.composer.top")
+  assert.equal(typeof harness.slots[0].render, "function")
+  // Rendering uses the OpenTUI/Solid JSX runtime supplied by OpenCode's TUI process.
+  // The reactive data extraction is covered by pendingPermissionReasons tests below.
 
   if (typeof cleanup === "function") await cleanup()
-  assert.equal(harness.handlers.has("permission.asked"), false)
+  assert.equal(harness.slots.length, 0)
 })
 
-test("ignores permission requests without a message", async () => {
-  const harness = makeTuiContext()
-  const cleanup = await tuiPlugin.setup(harness.context)
-  harness.handlers.get("permission.asked")!({
-    type: "permission.asked",
-    data: { id: "per_1", sessionID: "ses_1", action: "shell", resources: ["ls"] },
-  })
-  assert.equal(harness.toasts.length, 0)
-  if (typeof cleanup === "function") await cleanup()
+test("pendingPermissionReasons filters empty messages, trims text and keeps request order", () => {
+  const reasons = pendingPermissionReasons([
+    { id: "per_1", message: "  Assisted Permissions declined: destructive command  " },
+    { id: "per_2", message: "   " },
+    { id: "per_3" },
+    { id: "per_4", message: "The auto-approval judge could not make a valid recommendation." },
+    { message: "no id" },
+  ])
+  assert.deepEqual(reasons, [
+    { id: "per_1", message: "Assisted Permissions declined: destructive command" },
+    {
+      id: "per_4",
+      message: "The auto-approval judge could not make a valid recommendation.",
+    },
+    { id: "2", message: "no id" },
+  ])
 })
 
-test("shows a generic permission reason toast for non-assisted messages", async () => {
-  const harness = makeTuiContext()
-  const cleanup = await tuiPlugin.setup(harness.context)
-  harness.handlers.get("permission.asked")!({
-    type: "permission.asked",
-    data: {
-      id: "per_1",
-      sessionID: "ses_1",
-      action: "shell",
-      resources: ["ls"],
-      message: "Blocked by custom policy",
-    },
-  })
-  assert.equal(harness.toasts.length, 1)
-  assert.equal(harness.toasts[0].title, "Permission reason")
-  if (typeof cleanup === "function") await cleanup()
+test("pendingPermissionReasons tolerates missing lists", () => {
+  assert.deepEqual(pendingPermissionReasons(undefined), [])
+  assert.deepEqual(pendingPermissionReasons([]), [])
 })

@@ -81,9 +81,10 @@ The server half sets `Permission.Request.message` with the Assisted Permissions 
 `This action is too long to review in full, so it requires explicit approval.`).
 
 OpenCode's TUI permission dialog does not render that `message` field, so the package also exports a TUI part
-(`src/tui.ts`, `./tui`) that listens for `permission.asked` and shows the reason as a warning toast titled
-**Assisted Permissions**. Clients using the permission API can also read the reason from `request.message`.
-The plugin's `debug: true` option logs the same reasons to the server console.
+(`src/tui.tsx`, `./tui`) that reads pending permission requests and renders the reason in the `session.composer.top`
+slot, directly above the permission prompt. The banner stays visible for as long as the permission request is pending,
+rather than disappearing after a toast timeout. Clients using the permission API can also read the reason from
+`request.message`. The plugin's `debug: true` option logs the same reasons to the server console.
 
 ## Session controls
 
