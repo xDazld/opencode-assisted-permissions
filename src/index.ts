@@ -1,0 +1,227 @@
+import { Plugin } from "@opencode/plugin"
+import type { PermissionMode } from "./config.js"
+import { PERMISSION_MODES, resolveOptions } from "./config.js"
+import { AssistedPermissionsApi } from "./rpc.js"
+import { AssistedPermissionsReviewer, INVALID_VERDICT_MESSAGE } from "./reviewer.js"
+import { SessionTracker } from "./tracker.js"
+import type { AssistedPermissionsContext, PermissionEvaluation } from "./types.js"
+
+export { AssistedPermissionsApi } from "./rpc.js"
+export {
+  AssistedPermissionsReviewer,
+  ACTION_TOO_LONG_MESSAGE,
+  INVALID_VERDICT_MESSAGE,
+  type ReviewOutcome,
+  type ReviewStats,
+} from "./reviewer.js"
+export {
+  DEFAULT_OPTIONS,
+  PERMISSION_MODES,
+  isPermissionMode,
+  parseJudgeModel,
+  resolveOptions,
+  type AssistedPermissionsOptions,
+  type JudgeModelRef,
+  type PermissionMode,
+} from "./config.js"
+export {
+  C4_ASSISTED_PERMISSIONS_POLICY,
+  C4_AUTO_APPROVE_MESSAGE,
+  C4_PREDICATE_INSTRUCTIONS,
+  C4_PREDICATE_MESSAGES,
+  C4_PREDICATE_NAMES,
+  type C4PredicateName,
+} from "./copilot-decision-prompt.js"
+export {
+  DECISION_IMMEDIATE_DENY_PREDICATES,
+  DECISION_PREDICATE_NAMES,
+  DECISION_PREDICATE_ORDER,
+  DECISION_QUESTIONS,
+  interpretDecisionAnswers,
+  type DecisionPreflightOutcome,
+  type DecisionProbabilities,
+} from "./decision.js"
+export {
+  COPILOT_JUDGE_SYSTEM_PROMPT,
+  buildDecisionPrompt,
+  buildJudgePrompt,
+  renderPermissionRequest,
+  VERDICT_FORMAT_REMINDER,
+} from "./prompt.js"
+export { parseJudgeVerdict, type JudgeVerdict } from "./verdict.js"
+export { renderTranscript, truncateText, countHumanMessages, countHumanMessagesBefore } from "./transcript.js"
+export { SessionTracker, type RetainedDecision } from "./tracker.js"
+export type { AssistedPermissionsContext, PermissionEvaluation } from "./types.js"
+
+export const PLUGIN_ID = "opencode-assisted-permissions"
+export const COMMAND_NAME = "assisted-permissions"
+
+function usageText(): string {
+  return [
+    "Assisted Permissions",
+    `Usage: /${COMMAND_NAME} [status | ${PERMISSION_MODES.join(" | ")}]`,
+    "Modes:",
+    "- assisted: an LLM safety judge auto-approves requests it judges safe; others prompt you.",
+    "- manual: require approval for each request (default OpenCode behavior).",
+    "- allow-all: auto-approve all permission requests that are not explicitly denied.",
+    "Assisted Permissions are not a security boundary and may approve dangerous or unintended actions.",
+  ].join("\n")
+}
+
+async function registerCommand(
+  ctx: AssistedPermissionsContext,
+  reviewer: AssistedPermissionsReviewer,
+  logger: (message: string, detail?: unknown) => void,
+): Promise<{ dispose?(): Promise<void> | void } | undefined> {
+  if (!ctx.command?.transform) return undefined
+  try {
+    return await ctx.command.transform((editor) => {
+      editor.add({
+        name: COMMAND_NAME,
+        description: "Show or set the Assisted Permissions mode for this session (assisted, manual, allow-all)",
+        execute: async ({ sessionID, prompt }) => {
+          const argument = (prompt?.text ?? "").trim().split(/\s+/)[0]?.toLowerCase() ?? ""
+          let text: string
+          if (!argument || argument === "status") {
+            const mode = reviewer.getMode(sessionID)
+            text = `Assisted Permissions mode for this session: ${mode}\n\n${usageText()}`
+          } else if ((PERMISSION_MODES as readonly string[]).includes(argument)) {
+            const mode = reviewer.setMode(argument as PermissionMode, sessionID)
+            text = `Assisted Permissions mode for this session set to: ${mode}`
+          } else {
+            text = `Unknown Assisted Permissions argument "${argument}".\n\n${usageText()}`
+          }
+          try {
+            await ctx.session.synthetic?.({
+              sessionID,
+              text,
+              description: "Assisted Permissions",
+              resume: false,
+            })
+          } catch (error) {
+            logger("could not publish command response", error)
+          }
+        },
+      })
+    })
+  } catch (error) {
+    logger("could not register the command", error)
+    return undefined
+  }
+}
+
+async function registerRpc(
+  ctx: AssistedPermissionsContext,
+  reviewer: AssistedPermissionsReviewer,
+  logger: (message: string, detail?: unknown) => void,
+): Promise<{ dispose?(): Promise<void> | void } | undefined> {
+  if (!ctx.rpc?.register) return undefined
+  try {
+    return await ctx.rpc.register(AssistedPermissionsApi, {
+      status: (input) => {
+        const { sessionID } = (input ?? {}) as { sessionID?: string }
+        const stats = reviewer.stats()
+        return {
+          mode: reviewer.getMode(sessionID),
+          defaultMode: reviewer.getMode(),
+          reviewed: stats.reviewed,
+          approved: stats.approved,
+          declined: stats.declined,
+          failed: stats.failed,
+        }
+      },
+      setMode: (input) => {
+        const { sessionID, mode } = (input ?? {}) as { sessionID?: string; mode: PermissionMode }
+        reviewer.setMode(mode, sessionID)
+        return {
+          mode: reviewer.getMode(sessionID),
+          defaultMode: reviewer.getMode(),
+        }
+      },
+    })
+  } catch (error) {
+    logger("could not register RPC methods", error)
+    return undefined
+  }
+}
+
+function startEventTracking(
+  ctx: AssistedPermissionsContext,
+  tracker: SessionTracker,
+  logger: (message: string, detail?: unknown) => void,
+): AbortController {
+  const controller = new AbortController()
+  if (!ctx.event?.subscribe) return controller
+
+  void (async () => {
+    try {
+      const iterator = ctx.event!.subscribe({
+        types: ["permission.asked", "permission.replied"],
+        signal: controller.signal,
+      })
+      for await (const event of iterator) {
+        if (controller.signal.aborted) break
+        if (event.type === "permission.asked") {
+          tracker.recordAsked((event.data ?? {}) as any)
+        } else if (event.type === "permission.replied") {
+          tracker.recordReplied((event.data ?? {}) as any)
+        }
+      }
+    } catch (error) {
+      if (!controller.signal.aborted) logger("event tracking stopped", error)
+    }
+  })()
+
+  return controller
+}
+
+export default Plugin.define({
+  id: PLUGIN_ID,
+  async setup(ctx) {
+    const context = ctx as unknown as AssistedPermissionsContext
+    const options = resolveOptions(context.options)
+    const logger = options.debug
+      ? (message: string, detail?: unknown) => {
+          console.debug(`[${PLUGIN_ID}] ${message}`, detail ?? "")
+        }
+      : () => {}
+
+    const tracker = new SessionTracker()
+    const reviewer = new AssistedPermissionsReviewer(context, tracker, options, logger)
+    const eventController = startEventTracking(context, tracker, logger)
+
+    const permissionRegistration = await ctx.permission.hook("evaluate", async (event) => {
+      const permissionEvent = event as PermissionEvaluation
+      try {
+        const outcome = await reviewer.review(permissionEvent)
+        if (permissionEvent.effect !== "ask") return
+        if (outcome.allowed) {
+          permissionEvent.effect = "allow"
+          if (outcome.message) permissionEvent.message = outcome.message
+        } else if (outcome.message) {
+          permissionEvent.effect = "ask"
+          permissionEvent.message = outcome.message
+        }
+      } catch (error) {
+        // Fail closed: never weaken an ask into an allow when review crashes.
+        if (permissionEvent.effect === "ask") {
+          permissionEvent.effect = "ask"
+          permissionEvent.message = `${INVALID_VERDICT_MESSAGE} (${error instanceof Error ? error.message : String(error)}) Asking the user to confirm.`
+        }
+        logger("permission evaluation failed", error)
+      }
+    })
+
+    const commandRegistration = await registerCommand(context, reviewer, logger)
+    const rpcRegistration = await registerRpc(context, reviewer, logger)
+
+    return async () => {
+      eventController.abort()
+      await Promise.allSettled([
+        permissionRegistration?.dispose?.(),
+        commandRegistration?.dispose?.(),
+        rpcRegistration?.dispose?.(),
+      ])
+    }
+  },
+})

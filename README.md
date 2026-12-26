@@ -1,0 +1,125 @@
+# OpenCode Assisted Permissions
+
+A port of GitHub Copilot's **Assisted Permissions** feature to an OpenCode V2 server plugin. The plugin hooks OpenCode's `permission.evaluate` hook, sends requests that would otherwise prompt the user to an LLM safety judge, and turns `ask` into `allow` only when the judge replies `ALLOW`.
+
+> Assisted Permissions use a probabilistic LLM review to reduce approval prompts. They are **not a security boundary** and may approve dangerous or unintended actions. Use permission rules, sandboxing, least-privilege credentials and egress controls for enforceable protection.
+
+## Reference
+
+Ported from GitHub Copilot CLI `1.0.129` at
+
+```
+/home/dazld/.cache/copilot/pkg/linux-x64/1.0.129
+```
+
+The judge policy text in `src/copilot-judge-prompt.ts` was extracted from the Copilot runtime (`prebuilds/linux-x64/runtime.node`, `src/runtime/src/permissions_base/auto_approval.rs`), with the product reference changed from GitHub Copilot to OpenCode. The behavior mirrors Copilot's Assisted Permissions loop:
+
+- Permission modes: `assisted`, `manual`, `allow-all`.
+- `assisted`: an LLM safety judge reviews `ask` requests using the session transcript, proposed action and retained permission decisions.
+- Copilot's **C4 Assisted Permissions** decision-model preflight is included: when an OpenCode decision model is available, the plugin asks the C4 risk predicates first. Near-certain mandatory-class answers settle `DENY` or auto-approve with `AUTO_APPROVE: The decision model found no risk that needs review.`; inconclusive answers, timeouts and decision-model errors fall back to the generative judge.
+- The generative judge is a chat/completion model. A judge reply is accepted only when the first word is `ALLOW:` or `DENY:`.
+- Judge failures, malformed replies, timeouts, oversized requests and unreadable session history **fail closed** to the normal user prompt.
+- Explicit OpenCode `deny` rules still win: OpenCode does not invoke the hook for them, and the plugin never changes `deny` into `allow`.
+- Already-allowed permissions are left untouched, so the judge only runs on requests that would prompt.
+- Prior permission replies and judge denials are retained per session and included as evidence in later reviews.
+
+## Install
+
+Add the plugin directory to `opencode.json(c)`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["/absolute/path/to/opencode-assisted-permissions"]
+}
+```
+
+Or use an object entry to pass options:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "/absolute/path/to/opencode-assisted-permissions",
+      "options": {
+        "mode": "assisted",
+        "timeoutMs": 60000,
+        "instructions": "Never auto-approve changes to production infrastructure."
+      }
+    }
+  ]
+}
+```
+
+Install this package's dependencies first (`npm install`) so `@opencode/plugin` is available.
+
+## Options
+
+| Option | Alias | Default | Description |
+| --- | --- | --- | --- |
+| `mode` | `permissionMode`, `defaultPermissionMode` | `"assisted"` | `"assisted"`, `"manual"`, or `"allow-all"`. Invalid values fail closed to `"manual"`. |
+| `model` | `judgeModel` | session's model | Judge model as `{ "providerID": "...", "id": "...", "variant": "..." }` or `"providerID/modelID"` (`"providerID/modelID#variant"` also works). Falls back to `ctx.model.default()` if the session has no model. |
+| `decisionModel` | `judgeDecisionModel` | auto-discovered | Decision model for the Copilot C4 predicate preflight, as `{ "providerID": "...", "id": "..." }` or `"providerID/modelID"`. When omitted, the first enabled model from `ctx.model.list({ types: ["decision"] })` is used; `"off"`/`false` disables the preflight. |
+| `decisionThreshold` | | `0.9` | Probability at or above which a C4 predicate counts as settled true. `1 - decisionThreshold` is the clear cutoff for auto-approval. |
+| `decisionTimeoutMs` | | `15000` | Maximum wait for the decision-model preflight. Timeout falls back to the generative judge. |
+| `instructions` | `assistedApprovalInstructions` | `""` | Extra user-authored instructions for the judge. They are fenced and marked as user instructions in the prompt. |
+| `timeoutMs` | | `60000` | Maximum wait for the judge reply. A timeout leaves the request as `ask`. |
+| `maxActionChars` | | `64000` | Requests whose rendered JSON exceeds this are not reviewed and go to the user. |
+| `maxMessageChars` | | `20000` | Per-message transcript truncation limit. |
+| `maxToolOutputChars` | | `4000` | Per-tool-result transcript truncation limit. |
+| `maxTranscriptChars` | | `200000` | Whole-transcript truncation limit. |
+| `maxRetainedDecisions` | | `50` | Maximum retained permission decisions included in a judge prompt. |
+| `alwaysAskActions` | `excludeActions` | `[]` | OpenCode permission actions (for example `"shell"` or `"edit"`) that Assisted Permissions never auto-approves. |
+| `debug` | | `false` | Log judge verdicts and failures to the server console with the `[opencode-assisted-permissions]` prefix. |
+
+## Session controls
+
+### Slash command
+
+```
+/assisted-permissions status
+/assisted-permissions assisted
+/assisted-permissions manual
+/assisted-permissions allow-all
+```
+
+The command changes the mode for the current session only and posts its result as a synthetic session message.
+
+### RPC
+
+The server exposes RPC id `assisted-permissions`:
+
+- `status({ sessionID? })` → `{ mode, defaultMode, reviewed, approved, declined, failed }`
+- `setMode({ sessionID?, mode })` → `{ mode, defaultMode }`
+
+Registering a mode without `sessionID` changes the default for sessions without a per-session override.
+
+## How a review works
+
+For each `ask` permission event in `assisted` mode, the plugin:
+
+1. Builds a permission request record from the hook event (`permissionBoundary.action`, `resources`, `agent`, `source`, `metadata`, session ID, working directory and project directory).
+2. Refuses to review requests whose JSON exceeds `maxActionChars` and leaves them for explicit approval.
+3. Reads `ctx.session.context({ sessionID })` and renders it oldest-first with `[human #N]`, `[assistant]`, `[tool_call]` and `[context]` labels.
+4. Appends retained permission settlement evidence (human permission-prompt answers and prior judge denials), with `precedingHumanMessageCount` to mark human-message epochs.
+5. If a decision model is available (or `decisionModel` is configured), runs the Copilot C4 predicate preflight through `ctx.experimental.generate.decisions` with the C4 policy and predicates in `src/copilot-decision-prompt.ts`:
+   - a mandatory-class predicate at or above `decisionThreshold` → `Assisted Permissions declined: The decision model is near-certain…`
+   - every predicate at or below `1 - decisionThreshold` → `Assisted Permissions approved: AUTO_APPROVE: The decision model found no risk that needs review.`
+   - anything inconclusive, missing, errored or timed out → continue to the generative judge.
+6. Appends the Copilot judge policy, the request JSON, untrusted tool metadata, optional user instructions and the verdict-format reminder.
+7. Calls `ctx.experimental.generate.text` with the judge model (or the deprecated `ctx.generate.text` if that is the only API available).
+8. Applies the verdict:
+   - `ALLOW: ...` → `event.effect = "allow"`, message starts with `Assisted Permissions approved:`.
+   - `DENY: ...` → leaves `event.effect = "ask"`, message starts with `Assisted Permissions declined:`.
+   - invalid/failed/timed-out → leaves `event.effect = "ask"` with a failure message.
+
+## Development
+
+```sh
+npm install
+npm test
+npm run typecheck
+```
+
+The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, reviewer fail-closed paths, session mode controls, RPC, and event-based decision retention.

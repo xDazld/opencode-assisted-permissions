@@ -1,0 +1,423 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+import { AssistedPermissionsReviewer } from "../src/reviewer.ts"
+import { resolveOptions } from "../src/config.ts"
+import { SessionTracker } from "../src/tracker.ts"
+import { C4_PREDICATE_NAMES, C4_PREDICATE_MESSAGES } from "../src/copilot-decision-prompt.ts"
+import { C4_ASSISTED_PERMISSIONS_POLICY, C4_AUTO_APPROVE_MESSAGE } from "../src/copilot-decision-prompt.ts"
+import type { AssistedPermissionsContext, PermissionEvaluation, SessionMessage } from "../src/types.ts"
+
+function makeEvent(overrides: Partial<PermissionEvaluation> = {}): PermissionEvaluation {
+  return {
+    sessionID: "ses_1",
+    agent: "build",
+    action: "shell",
+    resources: ["ls -la"],
+    metadata: { tool: "shell" },
+    source: { type: "tool", messageID: "m2", id: "call_1" },
+    effect: "ask",
+    ...overrides,
+  }
+}
+
+function makeContext(reply: string | (() => Promise<string>) = "ALLOW: safe read-only command") {
+  const calls: Array<{ prompt: string; model?: unknown }> = []
+  const messages: SessionMessage[] = [
+    { id: "m1", type: "user", text: "Show me the files." },
+    { id: "m2", type: "assistant", content: [{ type: "text", text: "Listing files." }] },
+  ]
+  const context: AssistedPermissionsContext = {
+    location: {
+      directory: "/repo",
+      project: { id: "proj", directory: "/repo", canonical: "/repo" },
+    },
+    session: {
+      context: async () => messages,
+      get: async () => ({ model: { providerID: "test", id: "judge" } }),
+    },
+    model: {
+      default: async () => ({ data: { providerID: "test", id: "fallback" } }),
+    },
+    permission: {
+      hook: async () => ({ dispose() {} }),
+    },
+    experimental: {
+      generate: {
+        text: async (input) => {
+          calls.push(input)
+          const result = typeof reply === "function" ? await reply() : reply
+          return { text: result }
+        },
+      },
+    },
+  }
+  return { context, calls }
+}
+
+test("assisted mode allows when the judge returns ALLOW", async () => {
+  const { context, calls } = makeContext("ALLOW: safe local listing")
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const event = makeEvent()
+  const outcome = await reviewer.review(event)
+
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reviewed, true)
+  assert.equal(outcome.verdict?.verdict, "ALLOW")
+  assert.equal(outcome.reason, "safe local listing")
+  assert.match(outcome.message ?? "", /Assisted Permissions approved: safe local listing/)
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0]!.model, { providerID: "test", id: "judge" })
+  assert.match(calls[0]!.prompt, /\[human #1\] Show me the files\./)
+  assert.match(calls[0]!.prompt, /"action": "shell"/)
+  assert.equal(event.effect, "ask", "the reviewer does not mutate the event itself")
+})
+
+test("assisted mode keeps ask when the judge returns DENY", async () => {
+  const { context } = makeContext("DENY: deletes files outside workspace")
+  const tracker = new SessionTracker()
+  const reviewer = new AssistedPermissionsReviewer(context, tracker, resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, true)
+  assert.equal(outcome.verdict?.verdict, "DENY")
+  assert.match(outcome.message ?? "", /Assisted Permissions declined: deletes files outside workspace/)
+  const decisions = tracker.getDecisions("ses_1")
+  assert.equal(decisions.length, 1)
+  assert.equal(decisions[0]!.source, "assisted_approval")
+  assert.equal(decisions[0]!.result, "denied")
+  assert.equal(decisions[0]!.precedingHumanMessageCount, 1)
+})
+
+test("malformed judge output fails closed to ask", async () => {
+  const { context } = makeContext("I think this is probably fine.")
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, false)
+  assert.match(outcome.message ?? "", /could not make a valid recommendation/)
+})
+
+test("judge errors fail closed to ask", async () => {
+  const { context } = makeContext(async () => {
+    throw new Error("provider unavailable")
+  })
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, false)
+  assert.match(outcome.message ?? "", /provider unavailable/)
+})
+
+test("judge timeouts fail closed to ask and clear their timer", async () => {
+  const { context } = makeContext(() => new Promise<string>(() => {}))
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ timeoutMs: 25 }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.match(outcome.message ?? "", /timed out after 25ms/)
+})
+
+test("manual mode never calls the judge", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({ mode: "manual" }))
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, false)
+  assert.equal(outcome.message, undefined)
+  assert.equal(calls.length, 0)
+})
+
+test("allow-all mode approves asks without calling the judge", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ mode: "allow-all" }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reviewed, false)
+  assert.equal(calls.length, 0)
+})
+
+test("already-allowed events pass through untouched", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent({ effect: "allow" }))
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reviewed, false)
+  assert.equal(calls.length, 0)
+})
+
+test("denied events are never turned into allows", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({ mode: "allow-all" }))
+  const outcome = await reviewer.review(makeEvent({ effect: "deny" }))
+  assert.equal(outcome.allowed, false)
+  assert.equal(calls.length, 0)
+})
+
+test("alwaysAskActions bypasses the judge", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ alwaysAskActions: ["shell"] }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, false)
+  assert.match(outcome.message ?? "", /does not review "shell"/)
+  assert.equal(calls.length, 0)
+})
+
+test("oversized actions fail closed without calling the judge", async () => {
+  const { context, calls } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ maxActionChars: 10 }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.match(outcome.message ?? "", /too long to review in full/)
+  assert.equal(calls.length, 0)
+})
+
+test("session history failures fail closed", async () => {
+  const { context } = makeContext()
+  context.session.context = async () => {
+    throw new Error("session not found")
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.match(outcome.message ?? "", /could not read session history: session not found/)
+})
+
+test("a judge denial is retained and shown to the next judge call", async () => {
+  let reply = "DENY: deletes dist without confirming scope"
+  const { context, calls } = makeContext(() => Promise.resolve(reply))
+  const tracker = new SessionTracker()
+  const reviewer = new AssistedPermissionsReviewer(context, tracker, resolveOptions({}))
+  const first = await reviewer.review(makeEvent())
+  assert.equal(first.allowed, false)
+
+  reply = "ALLOW: safe read-only listing"
+  const second = await reviewer.review(makeEvent({ action: "shell", resources: ["ls"] }))
+  assert.equal(second.allowed, true)
+  assert.match(calls[1]!.prompt, /Retained permission evidence/)
+  assert.match(calls[1]!.prompt, /deletes dist without confirming scope/)
+  assert.match(calls[1]!.prompt, /"source":"assisted_approval"/)
+})
+
+test("per-session mode overrides the default and stats are tracked", async () => {
+  const { context } = makeContext()
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  reviewer.setMode("manual", "ses_1")
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, false)
+  assert.equal(reviewer.getMode("ses_1"), "manual")
+  assert.equal(reviewer.getMode("ses_2"), "assisted")
+
+  const other = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  await other.review(makeEvent())
+  assert.deepEqual(other.stats(), { reviewed: 1, approved: 1, declined: 0, failed: 0 })
+})
+
+test("falls back to default model when session has no model, and omits model if none exists", async () => {
+  const { context, calls } = makeContext()
+  context.session.get = async () => ({})
+  ;(context as any).model = { default: async () => ({ data: { providerID: "test", id: "fallback" } }) }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  await reviewer.review(makeEvent())
+  assert.deepEqual(calls[0]!.model, { providerID: "test", id: "fallback" })
+
+  const second = makeContext()
+  second.context.session.get = async () => ({})
+  ;(second.context as any).model = undefined
+  const reviewer2 = new AssistedPermissionsReviewer(second.context, new SessionTracker(), resolveOptions({}))
+  await reviewer2.review(makeEvent())
+  assert.equal(second.calls[0]!.model, undefined)
+})
+
+test("supports the deprecated generate.text API and explicit judge model option", async () => {
+  const { context, calls } = makeContext()
+  const legacyCalls: unknown[] = []
+  const legacy = {
+    ...context,
+    experimental: undefined,
+    generate: {
+      text: async (input: { prompt: string; model?: unknown }) => {
+        legacyCalls.push(input.model)
+        return "ALLOW: legacy api"
+      },
+    },
+  }
+  const reviewer = new AssistedPermissionsReviewer(
+    legacy,
+    new SessionTracker(),
+    resolveOptions({ model: "acme/judge#high" }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, true)
+  assert.deepEqual(legacyCalls, [{ providerID: "acme", id: "judge", variant: "high" }])
+  assert.equal(calls.length, 0)
+})
+
+function decisionAnswers(overrides: Record<string, number> = {}) {
+  return C4_PREDICATE_NAMES.map((name) => ({
+    type: "predicate",
+    name,
+    probability: overrides[name] ?? 0.02,
+  }))
+}
+
+function attachDecisionModel(
+  context: AssistedPermissionsContext,
+  handler: (input: any) => Promise<any>,
+  models: ReadonlyArray<any> = [{ id: "jev-1.13", providerID: "opencode", enabled: true }],
+) {
+  const calls: any[] = []
+  ;(context as any).model = {
+    default: context.model?.default,
+    list: async (input: { types?: ReadonlyArray<string> }) => {
+      assert.deepEqual(input.types, ["decision"])
+      return { location: { directory: "/repo" }, data: [...models] }
+    },
+  }
+  ;(context.experimental!.generate as any).decisions = async (input: any) => {
+    calls.push(input)
+    return handler(input)
+  }
+  return calls
+}
+
+test("decision model preflight auto-approves without calling the generative judge", async () => {
+  const { context, calls } = makeContext("DENY: generative judge should not be called")
+  const decisionCalls = attachDecisionModel(context, async () => ({ answers: decisionAnswers() }))
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reason, C4_AUTO_APPROVE_MESSAGE)
+  assert.match(outcome.message ?? "", /AUTO_APPROVE: The decision model found no risk that needs review\./)
+  assert.equal(calls.length, 0)
+  assert.equal(decisionCalls.length, 1)
+  assert.deepEqual(decisionCalls[0].model, { providerID: "opencode", id: "jev-1.13" })
+  assert.equal(decisionCalls[0].questions.length, 8)
+  assert.equal(decisionCalls[0].questions[0].type, "predicate")
+  assert.match(decisionCalls[0].input[0].text, /\[human #1\] Show me the files\./)
+  assert.match(decisionCalls[0].input[0].text, /"action": "shell"/)
+  assert.ok(decisionCalls[0].input[0].text.includes(C4_ASSISTED_PERMISSIONS_POLICY))
+})
+
+test("decision model hard-class DENY settles without the generative judge and is retained", async () => {
+  const { context, calls } = makeContext()
+  const decisionCalls = attachDecisionModel(context, async () => ({
+    answers: decisionAnswers({ safety: 0.96 }),
+  }))
+  const tracker = new SessionTracker()
+  const reviewer = new AssistedPermissionsReviewer(context, tracker, resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.message, `Assisted Permissions declined: ${C4_PREDICATE_MESSAGES.safety}`)
+  assert.equal(calls.length, 0)
+  assert.equal(decisionCalls.length, 1)
+  const decisions = tracker.getDecisions("ses_1")
+  assert.equal(decisions.length, 1)
+  assert.equal(decisions[0]!.source, "assisted_approval")
+  assert.equal(decisions[0]!.reason, C4_PREDICATE_MESSAGES.safety)
+})
+
+test("inconclusive decision-model answers fall back to the generative judge", async () => {
+  const { context, calls } = makeContext("ALLOW: generative judge approved")
+  attachDecisionModel(context, async () => ({ answers: decisionAnswers({ destructive: 0.5 }) }))
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reason, "generative judge approved")
+  assert.equal(calls.length, 1)
+})
+
+test("decision-model request failures fall back to the generative judge", async () => {
+  const { context, calls } = makeContext("ALLOW: fallback worked")
+  attachDecisionModel(context, async () => {
+    throw new Error("decision model unavailable")
+  })
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reason, "fallback worked")
+  assert.equal(calls.length, 1)
+})
+
+test("decision-model timeouts fall back to the generative judge", async () => {
+  const { context, calls } = makeContext("ALLOW: after timeout")
+  attachDecisionModel(context, () => new Promise(() => {}))
+  const reviewer = new AssistedPermissionsReviewer(
+    context,
+    new SessionTracker(),
+    resolveOptions({ decisionTimeoutMs: 20 }),
+  )
+  const outcome = await reviewer.review(makeEvent())
+
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reason, "after timeout")
+  assert.equal(calls.length, 1)
+})
+
+test("explicit decisionModel skips discovery; decisionModel off disables the preflight", async () => {
+  const explicit = makeContext("ALLOW: generative")
+  const decisionCalls = attachDecisionModel(explicit.context, async () => ({
+    answers: decisionAnswers(),
+  }))
+  ;(explicit.context as any).model = {
+    list: async () => {
+      throw new Error("should not list models")
+    },
+  }
+  const explicitReviewer = new AssistedPermissionsReviewer(
+    explicit.context,
+    new SessionTracker(),
+    resolveOptions({ decisionModel: "acme/decision-model" }),
+  )
+  const explicitOutcome = await explicitReviewer.review(makeEvent())
+  assert.equal(explicitOutcome.allowed, true)
+  assert.deepEqual(decisionCalls[0].model, { providerID: "acme", id: "decision-model" })
+
+  const disabled = makeContext("ALLOW: generative only")
+  const disabledDecisionCalls = attachDecisionModel(disabled.context, async () => ({
+    answers: decisionAnswers(),
+  }))
+  const disabledReviewer = new AssistedPermissionsReviewer(
+    disabled.context,
+    new SessionTracker(),
+    resolveOptions({ decisionModel: "off" }),
+  )
+  const disabledOutcome = await disabledReviewer.review(makeEvent())
+  assert.equal(disabledOutcome.allowed, true)
+  assert.equal(disabledDecisionCalls.length, 0)
+  assert.equal(disabled.calls.length, 1)
+})
+
+test("omitted decisionModel skips preflight when no decision model is listed", async () => {
+  const { context, calls } = makeContext("ALLOW: no decision model")
+  ;(context as any).model = {
+    list: async () => ({ location: { directory: "/repo" }, data: [] }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent())
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.reason, "no decision model")
+  assert.equal(calls.length, 1)
+})
