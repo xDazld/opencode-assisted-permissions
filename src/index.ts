@@ -51,7 +51,20 @@ export {
 export { parseJudgeVerdict, type JudgeVerdict } from "./verdict.js"
 export { renderTranscript, truncateText, countHumanMessages, countHumanMessagesBefore } from "./transcript.js"
 export { SessionTracker, type RetainedDecision } from "./tracker.js"
-export type { AssistedPermissionsContext, PermissionEvaluation } from "./types.js"
+export {
+  classifyAllowOrigin,
+  findWinningRule,
+  isCatchAllAllowRule,
+  matchPermissionPattern,
+  matchPermissionRule,
+  type AllowOrigin,
+} from "./permissions.js"
+export type {
+  AgentInfoLike,
+  AssistedPermissionsContext,
+  PermissionEvaluation,
+  PermissionRule,
+} from "./types.js"
 
 export const PLUGIN_ID = "opencode-assisted-permissions"
 export const COMMAND_NAME = "assisted-permissions"
@@ -192,8 +205,19 @@ export default Plugin.define({
 
     const permissionRegistration = await ctx.permission.hook("evaluate", async (event) => {
       const permissionEvent = event as PermissionEvaluation
+      const originalEffect = permissionEvent.effect
       try {
         const outcome = await reviewer.review(permissionEvent)
+        if (originalEffect === "allow") {
+          if (!outcome.convertedDefaultAllow) return
+          if (outcome.allowed) {
+            permissionEvent.effect = "allow"
+            return
+          }
+          permissionEvent.effect = "ask"
+          if (outcome.message) permissionEvent.message = outcome.message
+          return
+        }
         if (permissionEvent.effect !== "ask") return
         if (outcome.allowed) {
           permissionEvent.effect = "allow"
@@ -203,8 +227,8 @@ export default Plugin.define({
           permissionEvent.message = outcome.message
         }
       } catch (error) {
-        // Fail closed: never weaken an ask into an allow when review crashes.
-        if (permissionEvent.effect === "ask") {
+        // Fail closed: never weaken an ask (or a converted default allow) into an allow.
+        if (permissionEvent.effect === "ask" || originalEffect === "allow") {
           permissionEvent.effect = "ask"
           permissionEvent.message = `${INVALID_VERDICT_MESSAGE} (${error instanceof Error ? error.message : String(error)}) Asking the user to confirm.`
         }

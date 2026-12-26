@@ -2,7 +2,18 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import plugin, { COMMAND_NAME, PLUGIN_ID } from "../src/index.ts"
 
-function makePluginContext(options: Record<string, unknown> = {}, reply = "ALLOW: safe read-only command") {
+const BASE_POLICY = [
+  { action: "*", resource: "*", effect: "allow" },
+  { action: "read", resource: "*.env", effect: "ask" },
+  { action: "read", resource: "*.env.*", effect: "ask" },
+  { action: "read", resource: "*.env.example", effect: "allow" },
+]
+
+function makePluginContext(
+  options: Record<string, unknown> = {},
+  reply = "ALLOW: safe read-only command",
+  agentPermissions: ReadonlyArray<any> = BASE_POLICY,
+) {
   let evaluate: ((event: any) => Promise<void> | void) | undefined
   const generateCalls: any[] = []
   const synthetic: any[] = []
@@ -14,6 +25,12 @@ function makePluginContext(options: Record<string, unknown> = {}, reply = "ALLOW
     location: {
       directory: "/repo",
       project: { id: "proj", directory: "/repo", canonical: "/repo" },
+    },
+    agent: {
+      get: async ({ agentID }: { agentID: string }) => ({
+        location: { directory: "/repo" },
+        data: { id: agentID, permissions: agentPermissions },
+      }),
     },
     session: {
       context: async () => [
@@ -121,13 +138,50 @@ test("setup fails closed when the judge throws", async () => {
   if (typeof cleanup === "function") await cleanup()
 })
 
-test("setup does not touch already-allowed permissions", async () => {
-  const harness = makePluginContext({})
+test("setup converts a catch-all allow to ask when the judge declines it", async () => {
+  const harness = makePluginContext({}, "DENY: not safe without confirmation")
+  const cleanup = await plugin.setup(harness.context)
+  const event = makeEvent({ effect: "allow" })
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "ask")
+  assert.match(event.message, /Assisted Permissions declined: not safe without confirmation/)
+  assert.equal(harness.generateCalls.length, 1)
+  if (typeof cleanup === "function") await cleanup()
+})
+
+test("setup keeps a more-specific allow rule as allow without calling the judge", async () => {
+  const harness = makePluginContext({}, "DENY: should not be called", [
+    ...BASE_POLICY,
+    { action: "shell", resource: "ls *", effect: "allow" },
+  ])
+  const cleanup = await plugin.setup(harness.context)
+  const event = makeEvent({ effect: "allow", resources: ["ls -la"] })
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "allow")
+  assert.equal(event.message, undefined)
+  assert.equal(harness.generateCalls.length, 0)
+  if (typeof cleanup === "function") await cleanup()
+})
+
+test("setup keeps a more-specific allow from an agent rule as allow", async () => {
+  const harness = makePluginContext({}, "DENY: should not be called", [
+    ...BASE_POLICY,
+    { action: "read", resource: "*.txt", effect: "allow" },
+  ])
+  const cleanup = await plugin.setup(harness.context)
+  const event = makeEvent({ effect: "allow", action: "read", resources: ["notes.txt"] })
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "allow")
+  assert.equal(harness.generateCalls.length, 0)
+  if (typeof cleanup === "function") await cleanup()
+})
+
+test("manual mode leaves catch-all allows untouched", async () => {
+  const harness = makePluginContext({ mode: "manual" })
   const cleanup = await plugin.setup(harness.context)
   const event = makeEvent({ effect: "allow" })
   await harness.getEvaluate()!(event)
   assert.equal(event.effect, "allow")
-  assert.equal(event.message, undefined)
   assert.equal(harness.generateCalls.length, 0)
   if (typeof cleanup === "function") await cleanup()
 })

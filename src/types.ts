@@ -19,6 +19,17 @@ export interface PermissionEvaluation {
   message?: string
 }
 
+export interface PermissionRule {
+  readonly action: string
+  readonly resource: string
+  readonly effect: PermissionEffect
+}
+
+export interface AgentInfoLike {
+  readonly id?: string
+  readonly permissions?: readonly PermissionRule[]
+}
+
 export interface PermissionRequestSnapshot {
   readonly sessionID: string
   readonly agent?: string
@@ -123,9 +134,13 @@ export interface AssistedPermissionsContext {
       readonly canonical?: string
     }
   }
+  readonly agent?: {
+    get?(input: { agentID: string }): Promise<AgentInfoLike | { readonly data?: AgentInfoLike }>
+    list?(input?: unknown): Promise<ReadonlyArray<AgentInfoLike> | { readonly data?: ReadonlyArray<AgentInfoLike> }>
+  }
   readonly session: {
     context(input: { sessionID: string }): Promise<SessionMessage[]>
-    get?(input: { sessionID: string }): Promise<{ readonly model?: JudgeModelRef }>
+    get?(input: { sessionID: string }): Promise<{ readonly model?: JudgeModelRef; readonly agent?: string }>
     synthetic?(input: {
       sessionID: string
       text: string

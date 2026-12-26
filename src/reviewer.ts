@@ -4,9 +4,11 @@ import {
   interpretDecisionAnswers,
   type DecisionPreflightOutcome,
 } from "./decision.js"
+import { classifyAllowOrigin, type AllowOrigin } from "./permissions.js"
 import { buildDecisionPrompt, buildJudgePrompt, renderPermissionRequest } from "./prompt.js"
 import { renderTranscript } from "./transcript.js"
 import type {
+  AgentInfoLike,
   AssistedPermissionsContext,
   ModelListEntry,
   PermissionEvaluation,
@@ -32,6 +34,8 @@ export interface ReviewOutcome {
   readonly reason?: string
   readonly message?: string
   readonly failure?: string
+  /** True when an allow from the default `{ action: "*", resource: "*", effect: "allow" }` rule was reviewed. */
+  readonly convertedDefaultAllow?: boolean
 }
 
 export interface ReviewStats {
@@ -111,16 +115,17 @@ export class AssistedPermissionsReviewer {
   }
 
   async review(event: PermissionEvaluation): Promise<ReviewOutcome> {
-    if (event.effect === "allow") return { allowed: true, reviewed: false }
     if (event.effect === "deny") return { allowed: false, reviewed: false }
 
     const mode = this.getMode(event.sessionID)
     if (mode === "manual") {
+      if (event.effect === "allow") return { allowed: true, reviewed: false }
       this.logger("manual approval mode; leaving request for the user", { action: event.action })
       return { allowed: false, reviewed: false }
     }
 
     if (mode === "allow-all") {
+      if (event.effect === "allow") return { allowed: true, reviewed: false }
       this.logger("allow-all mode; approving request", { action: event.action })
       return {
         allowed: true,
@@ -129,6 +134,29 @@ export class AssistedPermissionsReviewer {
       }
     }
 
+    let convertedDefaultAllow = false
+    if (event.effect === "allow") {
+      const origin = await this.resolveAllowOrigin(event)
+      if (origin === "specific") {
+        this.logger("leaving a more-specific allow rule untouched", {
+          action: event.action,
+          resources: event.resources,
+        })
+        return { allowed: true, reviewed: false }
+      }
+      convertedDefaultAllow = true
+      this.logger("converting a default catch-all allow to ask for review", {
+        action: event.action,
+        resources: event.resources,
+        origin,
+      })
+    }
+
+    const outcome = await this.reviewRequest(event)
+    return convertedDefaultAllow ? { ...outcome, convertedDefaultAllow: true } : outcome
+  }
+
+  private async reviewRequest(event: PermissionEvaluation): Promise<ReviewOutcome> {
     if (this.options.alwaysAskActions.has(event.action)) {
       return {
         allowed: false,
@@ -253,6 +281,59 @@ export class AssistedPermissionsReviewer {
       reason: verdict.reason,
       message: `Assisted Permissions declined: ${verdict.reason || "no reason given"}`,
     }
+  }
+
+  private async resolveAllowOrigin(event: PermissionEvaluation): Promise<AllowOrigin> {
+    let agentID = event.agent
+    if (!agentID) {
+      try {
+        const session = await this.ctx.session.get?.({ sessionID: event.sessionID })
+        if (session?.agent) agentID = session.agent
+      } catch (error) {
+        this.logger("session lookup for the agent id failed", {
+          sessionID: event.sessionID,
+          error: errorMessage(error),
+        })
+      }
+    }
+    const rules = await this.loadAgentPermissionRules(agentID)
+    if (!rules) {
+      this.logger("could not read the agent permission rules; treating an allow as catch-all", {
+        agent: agentID,
+      })
+      return "unknown"
+    }
+    return classifyAllowOrigin(rules, event.action, event.resources)
+  }
+
+  private async loadAgentPermissionRules(agentID: string | undefined) {
+    if (!agentID || !this.ctx.agent) return undefined
+    try {
+      const result = await this.ctx.agent.get?.({ agentID })
+      const info =
+        result && typeof result === "object" && "data" in result
+          ? (result as { data?: unknown }).data
+          : result
+      if (info && typeof info === "object" && Array.isArray((info as { permissions?: unknown }).permissions)) {
+        return (info as { permissions: NonNullable<AgentInfoLike["permissions"]> }).permissions
+      }
+    } catch (error) {
+      this.logger("agent lookup for permission rules failed", { agentID, error: errorMessage(error) })
+    }
+
+    try {
+      const listed = await this.ctx.agent.list?.()
+      const agents = Array.isArray(listed)
+        ? listed
+        : listed && typeof listed === "object" && Array.isArray((listed as { data?: unknown }).data)
+          ? (listed as { data: ReadonlyArray<AgentInfoLike> }).data
+          : []
+      const match = agents.find((entry) => entry?.id === agentID)
+      if (match && Array.isArray(match.permissions)) return match.permissions
+    } catch (error) {
+      this.logger("agent list for permission rules failed", { agentID, error: errorMessage(error) })
+    }
+    return undefined
   }
 
   private async runDecisionPreflight(

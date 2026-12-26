@@ -20,7 +20,7 @@ The judge policy text in `src/copilot-judge-prompt.ts` was extracted from the Co
 - The generative judge is a chat/completion model. A judge reply is accepted only when the first word is `ALLOW:` or `DENY:`.
 - Judge failures, malformed replies, timeouts, oversized requests and unreadable session history **fail closed** to the normal user prompt.
 - Explicit OpenCode `deny` rules still win: OpenCode does not invoke the hook for them, and the plugin never changes `deny` into `allow`.
-- Already-allowed permissions are left untouched, so the judge only runs on requests that would prompt.
+- In `assisted` mode, an `allow` produced only by the base catch-all rule `{ "action": "*", "resource": "*", "effect": "allow" }` is converted to `ask` and reviewed. Any `allow` from a more specific rule stays `allow` untouched.
 - Prior permission replies and judge denials are retained per session and included as evidence in later reviews.
 
 ## Install
@@ -97,19 +97,24 @@ Registering a mode without `sessionID` changes the default for sessions without 
 
 ## How a review works
 
-For each `ask` permission event in `assisted` mode, the plugin:
+For each permission event in `assisted` mode, the plugin:
 
-1. Builds a permission request record from the hook event (`permissionBoundary.action`, `resources`, `agent`, `source`, `metadata`, session ID, working directory and project directory).
-2. Refuses to review requests whose JSON exceeds `maxActionChars` and leaves them for explicit approval.
-3. Reads `ctx.session.context({ sessionID })` and renders it oldest-first with `[human #N]`, `[assistant]`, `[tool_call]` and `[context]` labels.
-4. Appends retained permission settlement evidence (human permission-prompt answers and prior judge denials), with `precedingHumanMessageCount` to mark human-message epochs.
-5. If a decision model is available (or `decisionModel` is configured), runs the Copilot C4 predicate preflight through `ctx.experimental.generate.decisions` with the C4 policy and predicates in `src/copilot-decision-prompt.ts`:
+1. Handles the permission event:
+   - `deny` is left untouched.
+   - `assisted` mode converts an `allow` to a reviewable `ask` when the winning rule for the affected resource(s) is the base catch-all `{ "action": "*", "resource": "*", "effect": "allow" }`.
+   - An `allow` from any more-specific rule (including `.env.example`, agent rules, or configured `allow` rules) stays `allow` without calling the judge.
+   - Rule resolution reads the agent's effective permission rules through `ctx.agent.get()`/`ctx.agent.list()`, applies last-match-wins wildcard matching (`*`, `?`, and shell `"pattern *"` no-argument matching), and treats unknown rule resolution as catch-all so it fails closed to review.
+2. Builds a permission request record from the hook event (`permissionBoundary.action`, `resources`, `agent`, `source`, `metadata`, session ID, working directory and project directory).
+3. Refuses to review requests whose JSON exceeds `maxActionChars` and leaves them for explicit approval.
+4. Reads `ctx.session.context({ sessionID })` and renders it oldest-first with `[human #N]`, `[assistant]`, `[tool_call]` and `[context]` labels.
+5. Appends retained permission settlement evidence (human permission-prompt answers and prior judge denials), with `precedingHumanMessageCount` to mark human-message epochs.
+6. If a decision model is available (or `decisionModel` is configured), runs the Copilot C4 predicate preflight through `ctx.experimental.generate.decisions` with the C4 policy and predicates in `src/copilot-decision-prompt.ts`:
    - a mandatory-class predicate at or above `decisionThreshold` → `Assisted Permissions declined: The decision model is near-certain…`
    - every predicate at or below `1 - decisionThreshold` → `Assisted Permissions approved: AUTO_APPROVE: The decision model found no risk that needs review.`
    - anything inconclusive, missing, errored or timed out → continue to the generative judge.
-6. Appends the Copilot judge policy, the request JSON, untrusted tool metadata, optional user instructions and the verdict-format reminder.
-7. Calls `ctx.experimental.generate.text` with the judge model (or the deprecated `ctx.generate.text` if that is the only API available).
-8. Applies the verdict:
+7. Appends the Copilot judge policy, the request JSON, untrusted tool metadata, optional user instructions and the verdict-format reminder.
+8. Calls `ctx.experimental.generate.text` with the judge model (or the deprecated `ctx.generate.text` if that is the only API available).
+9. Applies the verdict:
    - `ALLOW: ...` → `event.effect = "allow"`, message starts with `Assisted Permissions approved:`.
    - `DENY: ...` → leaves `event.effect = "ask"`, message starts with `Assisted Permissions declined:`.
    - invalid/failed/timed-out → leaves `event.effect = "ask"` with a failure message.
@@ -122,4 +127,4 @@ npm test
 npm run typecheck
 ```
 
-The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, reviewer fail-closed paths, session mode controls, RPC, and event-based decision retention.
+The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, permission-rule classification and wildcard matching, reviewer fail-closed paths, decision-model preflight, session mode controls, RPC, and event-based decision retention.

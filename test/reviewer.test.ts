@@ -146,13 +146,91 @@ test("allow-all mode approves asks without calling the judge", async () => {
   assert.equal(calls.length, 0)
 })
 
-test("already-allowed events pass through untouched", async () => {
-  const { context, calls } = makeContext()
+test("catch-all allows are reviewed and can be converted to ask", async () => {
+  const { context, calls } = makeContext("DENY: needs confirmation")
+  ;(context as any).agent = {
+    get: async () => ({
+      data: { id: "build", permissions: [{ action: "*", resource: "*", effect: "allow" }] },
+    }),
+  }
   const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
   const outcome = await reviewer.review(makeEvent({ effect: "allow" }))
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.reviewed, true)
+  assert.equal(outcome.convertedDefaultAllow, true)
+  assert.match(outcome.message ?? "", /Assisted Permissions declined: needs confirmation/)
+  assert.equal(calls.length, 1)
+})
+
+test("more-specific allow rules pass through untouched", async () => {
+  const { context, calls } = makeContext()
+  ;(context as any).agent = {
+    get: async () => ({
+      data: {
+        id: "build",
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "shell", resource: "ls *", effect: "allow" },
+        ],
+      },
+    }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent({ effect: "allow", resources: ["ls -la"] }))
   assert.equal(outcome.allowed, true)
   assert.equal(outcome.reviewed, false)
+  assert.equal(outcome.convertedDefaultAllow, undefined)
   assert.equal(calls.length, 0)
+})
+
+test("falls back to the session agent when the permission event omits agent", async () => {
+  const { context } = makeContext()
+  context.session.get = async () => ({
+    model: { providerID: "test", id: "judge" },
+    agent: "build",
+  })
+  const lookedUp: string[] = []
+  ;(context as any).agent = {
+    get: async ({ agentID }: { agentID: string }) => {
+      lookedUp.push(agentID)
+      return {
+        data: {
+          id: agentID,
+          permissions: [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "shell", resource: "ls *", effect: "allow" },
+          ],
+        },
+      }
+    },
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const event = makeEvent({ effect: "allow", resources: ["ls -la"] })
+  delete (event as any).agent
+  const outcome = await reviewer.review(event)
+  assert.equal(outcome.allowed, true)
+  assert.equal(outcome.convertedDefaultAllow, undefined)
+  assert.deepEqual(lookedUp, ["build"])
+})
+
+test("mixed resources stay ask if any resource relies on the catch-all allow", async () => {
+  const { context, calls } = makeContext("DENY: one resource is only default-allowed")
+  ;(context as any).agent = {
+    get: async () => ({
+      data: {
+        id: "build",
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "shell", resource: "ls *", effect: "allow" },
+        ],
+      },
+    }),
+  }
+  const reviewer = new AssistedPermissionsReviewer(context, new SessionTracker(), resolveOptions({}))
+  const outcome = await reviewer.review(makeEvent({ effect: "allow", resources: ["ls -la", "rm -rf dist"] }))
+  assert.equal(outcome.allowed, false)
+  assert.equal(outcome.convertedDefaultAllow, true)
+  assert.equal(calls.length, 1)
 })
 
 test("denied events are never turned into allows", async () => {
