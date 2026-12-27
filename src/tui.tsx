@@ -7,8 +7,11 @@ export const TUI_PLUGIN_ID = "opencode-assisted-permissions.tui"
 /**
  * OpenCode's TUI permission dialog builds its body from the action and tool
  * input/metadata and does not render `Permission.Request.message`. Render the
- * Assisted Permissions reasons in the `session.composer.top` slot, directly
- * above the permission prompt, for as long as the prompt is pending.
+ * Assisted Permissions reason for the request the dialog is currently showing
+ * (the head of the pending queue) in the `session.composer.top` slot, directly
+ * above the permission prompt. Only the active request's reason is shown so
+ * parallel permission requests are presented one at a time in sync with the
+ * dialog.
  */
 export default Plugin.define({
   id: TUI_PLUGIN_ID,
@@ -16,8 +19,19 @@ export default Plugin.define({
     const dispose = context.ui.slot({
       append: "session.composer.top",
       render: ({ sessionID }) => {
-        const reasons = () =>
-          pendingPermissionReasons(context.data.session.permission.list(sessionID))
+        const reasons = () => {
+          // Mirror the TUI's permission queue order: the session's own requests
+          // followed by its descendant sessions' requests when viewing a root
+          // session.
+          const session = context.data.session.get?.(sessionID)
+          const family = session?.parentID
+            ? []
+            : (context.data.session.family?.(sessionID) ?? [])
+          const requests = [sessionID, ...family.filter((id) => id !== sessionID)].flatMap(
+            (id) => context.data.session.permission.list(id) ?? [],
+          )
+          return pendingPermissionReasons(requests)
+        }
 
         return (
           <Show when={reasons().length > 0}>

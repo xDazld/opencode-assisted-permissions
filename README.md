@@ -82,9 +82,12 @@ The server half sets `Permission.Request.message` with the Assisted Permissions 
 
 OpenCode's TUI permission dialog does not render that `message` field, so the package also exports a TUI part
 (`src/tui.tsx`, `./tui`) that reads pending permission requests and renders the reason in the `session.composer.top`
-slot, directly above the permission prompt. The banner stays visible for as long as the permission request is pending,
-rather than disappearing after a toast timeout. Clients using the permission API can also read the reason from
-`request.message`. The plugin's `debug: true` option logs the same reasons to the server console.
+slot, directly above the permission prompt. Only the reason for the request the permission dialog is currently
+showing (the head of the pending queue) is rendered, so parallel requests that all require approval present their
+reasons one at a time in sync with the dialog rather than as a wall of banners. The banner stays visible for as long
+as its permission request is pending, rather than disappearing after a toast timeout. Clients using the permission
+API can also read the reason from `request.message`. The plugin's `debug: true` option logs the same reasons to the
+server console.
 
 ## Session controls
 

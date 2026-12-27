@@ -14,6 +14,8 @@ function makeTuiContext(permissions: any[] = []) {
     },
     data: {
       session: {
+        get: (_sessionID: string) => undefined,
+        family: (_sessionID: string) => [],
         permission: {
           list: (_sessionID: string) => permissions,
         },
@@ -48,21 +50,37 @@ test("registers a reason banner directly above the session composer/permission p
   assert.equal(harness.slots.length, 0)
 })
 
-test("pendingPermissionReasons filters empty messages, trims text and keeps request order", () => {
+test("pendingPermissionReasons shows only the head of the pending queue", () => {
   const reasons = pendingPermissionReasons([
     { id: "per_1", message: "  Assisted Permissions declined: destructive command  " },
-    { id: "per_2", message: "   " },
-    { id: "per_3" },
-    { id: "per_4", message: "The auto-approval judge could not make a valid recommendation." },
-    { message: "no id" },
+    { id: "per_2", message: "Assisted Permissions declined: outside network target" },
+    { id: "per_3", message: "The auto-approval judge could not make a valid recommendation." },
   ])
   assert.deepEqual(reasons, [
     { id: "per_1", message: "Assisted Permissions declined: destructive command" },
-    {
-      id: "per_4",
-      message: "The auto-approval judge could not make a valid recommendation.",
-    },
-    { id: "2", message: "no id" },
+  ])
+})
+
+test("pendingPermissionReasons does not skip ahead when the active request has no message", () => {
+  assert.deepEqual(
+    pendingPermissionReasons([
+      { id: "per_1" },
+      { id: "per_2", message: "Assisted Permissions declined: outside network target" },
+    ]),
+    [],
+  )
+  assert.deepEqual(
+    pendingPermissionReasons([
+      { id: "per_1", message: "   " },
+      { id: "per_2", message: "Assisted Permissions declined: outside network target" },
+    ]),
+    [],
+  )
+})
+
+test("pendingPermissionReasons falls back to an index id when the request has none", () => {
+  assert.deepEqual(pendingPermissionReasons([{ message: "no id" }]), [
+    { id: "0", message: "no id" },
   ])
 })
 
