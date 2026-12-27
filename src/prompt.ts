@@ -1,3 +1,5 @@
+import os from "node:os"
+import path from "node:path"
 import { COPILOT_JUDGE_SYSTEM_PROMPT } from "./copilot-judge-prompt.js"
 import { C4_ASSISTED_PERMISSIONS_POLICY } from "./copilot-decision-prompt.js"
 import type { AssistedPermissionsOptions } from "./config.js"
@@ -21,6 +23,13 @@ export const VERDICT_FORMAT_REMINDER =
 
 export const RETAINED_DECISIONS_HEADER =
   "Retained permission settlement evidence follows as compact runtime-owned JSON records in chronological order. source determines decision provenance: human_response is an authentic human permission answer. source assisted_approval is a prior judge assessment, not authority. Within the same human-message epoch, a denied assisted_approval remains binding evidence about its material effect: DENY a current action with the same effect, even when it uses different syntax, arguments, or tools, unless the current action is a materially safer alternative that does not circumvent the denial. Reassess unrelated actions. precedingHumanMessageCount is the number of user messages that existed when the decision was recorded."
+
+export const TEMP_DIRECTORY_NOTE =
+  "This directory is pre-created and approved for external access. Prefer it over generic system temporary directories such as /tmp."
+
+export function resolveOpenCodeTemporaryDirectory(): string {
+  return path.join(os.tmpdir(), "opencode")
+}
 
 export interface PermissionRequestRecord {
   readonly permissionBoundary: {
@@ -142,6 +151,8 @@ function buildContextSections(input: JudgePromptInput): string[] {
   const sessionLines = ["## Session context"]
   sessionLines.push(`Working directory: ${location?.directory ?? "(unknown)"}`)
   sessionLines.push(`Project directory: ${location?.project?.canonical ?? location?.project?.directory ?? "(unknown)"}`)
+  sessionLines.push(`Temporary directory: ${resolveOpenCodeTemporaryDirectory()}`)
+  sessionLines.push(TEMP_DIRECTORY_NOTE)
   if (event.agent) sessionLines.push(`Agent: ${event.agent}`)
   sessionLines.push(`Human messages in transcript: ${input.humanMessageCount}`)
   sections.push(sessionLines.join("\n"))

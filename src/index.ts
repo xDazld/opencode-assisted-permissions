@@ -46,6 +46,8 @@ export {
   buildDecisionPrompt,
   buildJudgePrompt,
   renderPermissionRequest,
+  resolveOpenCodeTemporaryDirectory,
+  TEMP_DIRECTORY_NOTE,
   VERDICT_FORMAT_REMINDER,
 } from "./prompt.js"
 export { parseJudgeVerdict, type JudgeVerdict } from "./verdict.js"

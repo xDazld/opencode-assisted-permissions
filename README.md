@@ -119,7 +119,7 @@ For each permission event in `assisted` mode, the plugin:
    - Rule resolution reads the agent's effective permission rules through `ctx.agent.get()`/`ctx.agent.list()`, applies last-match-wins wildcard matching (`*`, `?`, and shell `"pattern *"` no-argument matching), and treats unknown rule resolution as catch-all so it fails closed to review.
 2. Builds a permission request record from the hook event (`permissionBoundary.action`, `resources`, `agent`, `source`, `metadata`, session ID, working directory and project directory).
 3. Refuses to review requests whose JSON exceeds `maxActionChars` and leaves them for explicit approval.
-4. Reads `ctx.session.context({ sessionID })` and renders it oldest-first with `[human #N]`, `[assistant]`, `[tool_call]` and `[context]` labels.
+4. Reads `ctx.session.context({ sessionID })` and renders it oldest-first with `[human #N]`, `[assistant]`, `[tool_call]` and `[context]` labels. The shared session context also carries the working directory, project directory, and OpenCode's pre-created temporary directory (`os.tmpdir()/opencode`, marked as approved for external access).
 5. Appends retained permission settlement evidence (human permission-prompt answers and prior judge denials), with `precedingHumanMessageCount` to mark human-message epochs.
 6. If a decision model is available (or `decisionModel` is configured), runs the Copilot C4 predicate preflight through `ctx.experimental.generate.decisions` with the C4 policy and predicates in `src/copilot-decision-prompt.ts`:
    - a mandatory-class predicate at or above `decisionThreshold` → `Assisted Permissions declined: The decision model is near-certain…`

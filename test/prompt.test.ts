@@ -1,10 +1,15 @@
 import test from "node:test"
 import assert from "node:assert/strict"
+import os from "node:os"
+import path from "node:path"
 import {
+  buildDecisionPrompt,
   buildJudgePrompt,
   COPILOT_JUDGE_SYSTEM_PROMPT,
   CUSTOM_INSTRUCTIONS_PREAMBLE,
   renderPermissionRequest,
+  resolveOpenCodeTemporaryDirectory,
+  TEMP_DIRECTORY_NOTE,
   TRANSCRIPT_HEADER,
   VERDICT_FORMAT_REMINDER,
 } from "../src/prompt.ts"
@@ -101,6 +106,29 @@ test("omits retained decision and custom instruction sections when empty", () =>
   assert.doesNotMatch(prompt, /## User instructions for Assisted Permissions/)
   assert.match(prompt, /\(no messages\)/)
   assert.match(prompt, /## Proposed action/)
+})
+
+test("includes the OpenCode temporary directory note in session context for both prompts", () => {
+  const tempDirectory = path.join(os.tmpdir(), "opencode")
+  assert.equal(resolveOpenCodeTemporaryDirectory(), tempDirectory)
+  const input = {
+    event,
+    location,
+    transcriptText: "[human #1] hello",
+    humanMessageCount: 1,
+    decisions: [],
+    messages: [],
+    options: { instructions: "", maxRetainedDecisions: 50, maxActionChars: 64_000 },
+  }
+  for (const prompt of [buildJudgePrompt(input), buildDecisionPrompt(input)]) {
+    const sessionContext = prompt.slice(prompt.indexOf("## Session context"), prompt.indexOf("## Conversation"))
+    assert.match(sessionContext, new RegExp(`Temporary directory: ${escapeRegExp(tempDirectory)}`))
+    assert.ok(sessionContext.includes(TEMP_DIRECTORY_NOTE))
+    assert.match(sessionContext, /pre-created and approved for external access/)
+    assert.match(sessionContext, /Prefer it over generic system temporary directories such as \/tmp/)
+    assert.ok(prompt.indexOf("## Session context") < prompt.indexOf("## Conversation"))
+    assert.ok(prompt.indexOf("Temporary directory:") < prompt.indexOf("## Proposed action"))
+  }
 })
 
 test("safe JSON handles circular metadata", () => {
