@@ -16,7 +16,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test test/*.test.ts"
+    "test": "bun test"
   },
   "dependencies": {
     "@opencode/plugin": "^2.6.7"
@@ -31,7 +31,7 @@
     "@opentui/core": "^0.9.18",
     "@opentui/solid": "^0.9.18",
     "@types/node": "^24.0.0",
-    "solid-js": "^1.9.17",
-    "tsx": "^4.19.0"
-  }
+    "solid-js": "^1.9.17"
+  },
+  "packageManager": "bun@1.5.0"
 }

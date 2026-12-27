@@ -52,7 +52,7 @@ Or use an object entry to pass options:
 }
 ```
 
-Install this package's dependencies first (`npm install`) so `@opencode/plugin` is available.
+Install this package's dependencies first (`bun install`) so `@opencode/plugin` is available.
 
 ## Options
 
@@ -135,11 +135,11 @@ For each permission event in `assisted` mode, the plugin:
 ## Development
 
 ```sh
-npm install
-npm test
-npm run typecheck
+bun install
+bun test
+bun run typecheck
 ```
 
-`npm run typecheck` uses the `tsc` on your `PATH`, so a system-installed TypeScript works without adding `typescript` to `devDependencies`. `tsx` remains a dev dependency because it is a separate TypeScript/TSX loader used only by the test command (it is not part of TypeScript and is not shipped as a runtime dependency).
+The project uses Bun for dependency management (`bun.lock`) and the test runner. `bun run typecheck` uses the `tsc` on your `PATH`, so neither `typescript` nor `tsx` needs to be declared in `devDependencies` when those tools are installed system-wide. The remaining dev dependencies provide OpenCode/OpenTUI type declarations for local typechecking.
 
 The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, permission-rule classification and wildcard matching, reviewer fail-closed paths, decision-model preflight, session mode controls, RPC, and event-based decision retention.
