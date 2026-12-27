@@ -140,4 +140,6 @@ npm test
 npm run typecheck
 ```
 
+`npm run typecheck` uses the `tsc` on your `PATH`, so a system-installed TypeScript works without adding `typescript` to `devDependencies`. `tsx` remains a dev dependency because it is a separate TypeScript/TSX loader used only by the test command (it is not part of TypeScript and is not shipped as a runtime dependency).
+
 The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, permission-rule classification and wildcard matching, reviewer fail-closed paths, decision-model preflight, session mode controls, RPC, and event-based decision retention.
