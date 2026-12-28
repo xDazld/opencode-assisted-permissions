@@ -246,6 +246,50 @@ test("rpc status and setMode update per-session mode", async () => {
   if (typeof cleanup === "function") await cleanup()
 })
 
+test("event tracking turns an Allow always reply into a saved approval the reviewer honors", async () => {
+  const queue: any[] = []
+  let wake: (() => void) | undefined
+  const harness = makePluginContext({}, "DENY: should not be called")
+  harness.context.event = {
+    subscribe: async function* () {
+      while (true) {
+        if (queue.length === 0) {
+          await new Promise<void>((resolve) => {
+            wake = resolve
+          })
+        }
+        while (queue.length > 0) yield queue.shift()
+      }
+    },
+  }
+  const cleanup = await plugin.setup(harness.context)
+
+  queue.push({
+    type: "permission.asked",
+    data: {
+      id: "perm_saved",
+      sessionID: "ses_1",
+      action: "shell",
+      resources: ["ls -la"],
+      save: ["ls *"],
+      source: { type: "tool", messageID: "m2", id: "call_1" },
+    },
+  })
+  queue.push({
+    type: "permission.replied",
+    data: { sessionID: "ses_1", requestID: "perm_saved", reply: "always" },
+  })
+  wake?.()
+  await new Promise((resolve) => setTimeout(resolve, 20))
+
+  const event = makeEvent({ effect: "allow", resources: ["ls -la"] })
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "allow")
+  assert.equal(event.message, undefined)
+  assert.equal(harness.generateCalls.length, 0)
+  if (typeof cleanup === "function") await cleanup()
+})
+
 test("event tracking retains human permission replies for later judge prompts", async () => {
   const queue: any[] = []
   let wake: (() => void) | undefined

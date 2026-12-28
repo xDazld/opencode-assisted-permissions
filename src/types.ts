@@ -23,6 +23,8 @@ export interface PermissionRule {
   readonly action: string
   readonly resource: string
   readonly effect: PermissionEffect
+  /** True for a rule reconstructed from a human "Allow always" permission reply. */
+  readonly saved?: boolean
 }
 
 export interface AgentInfoLike {
@@ -141,7 +143,11 @@ export interface AssistedPermissionsContext {
   }
   readonly session: {
     context(input: { sessionID: string }): Promise<SessionMessage[]>
-    get?(input: { sessionID: string }): Promise<{ readonly model?: JudgeModelRef; readonly agent?: string }>
+    get?(input: { sessionID: string }): Promise<{
+      readonly model?: JudgeModelRef
+      readonly agent?: string
+      readonly permissions?: readonly PermissionRule[]
+    }>
     synthetic?(input: {
       sessionID: string
       text: string

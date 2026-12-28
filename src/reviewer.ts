@@ -13,6 +13,7 @@ import type {
   ModelListEntry,
   PermissionEvaluation,
   PermissionRequestSnapshot,
+  PermissionRule,
   SessionMessage,
 } from "./types.js"
 import type { JudgeVerdict } from "./verdict.js"
@@ -285,25 +286,31 @@ export class AssistedPermissionsReviewer {
   }
 
   private async resolveAllowOrigin(event: PermissionEvaluation): Promise<AllowOrigin> {
-    let agentID = event.agent
-    if (!agentID) {
-      try {
-        const session = await this.ctx.session.get?.({ sessionID: event.sessionID })
-        if (session?.agent) agentID = session.agent
-      } catch (error) {
-        this.logger("session lookup for the agent id failed", {
-          sessionID: event.sessionID,
-          error: errorMessage(error),
-        })
-      }
+    let session: { readonly agent?: string; readonly permissions?: readonly PermissionRule[] } | undefined
+    try {
+      session = await this.ctx.session.get?.({ sessionID: event.sessionID })
+    } catch (error) {
+      this.logger("session lookup for permission rules failed", {
+        sessionID: event.sessionID,
+        error: errorMessage(error),
+      })
     }
-    const rules = await this.loadAgentPermissionRules(agentID)
-    if (!rules) {
+
+    const agentID = event.agent ?? session?.agent
+    const agentRules = await this.loadAgentPermissionRules(agentID)
+    const sessionRules = Array.isArray(session?.permissions) ? session.permissions : []
+    // OpenCode applies saved "Allow always" project rules during evaluation but
+    // does not expose them in Agent.Info.permissions or the permission event.
+    const savedRules = this.tracker.getSavedApprovals()
+
+    if (!agentRules && sessionRules.length === 0 && savedRules.length === 0) {
       this.logger("could not read the agent permission rules; treating an allow as catch-all", {
         agent: agentID,
       })
       return "unknown"
     }
+
+    const rules: PermissionRule[] = [...(agentRules ?? []), ...sessionRules, ...savedRules]
     return classifyAllowOrigin(rules, event.action, event.resources)
   }
 

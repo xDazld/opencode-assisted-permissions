@@ -21,6 +21,7 @@ The judge policy text in `src/copilot-judge-prompt.ts` was extracted from the Co
 - Judge failures, malformed replies, timeouts, oversized requests and unreadable session history **fail closed** to the normal user prompt.
 - Explicit OpenCode `deny` rules still win: OpenCode does not invoke the hook for them, and the plugin never changes `deny` into `allow`.
 - In `assisted` mode, an `allow` produced only by the base catch-all rule `{ "action": "*", "resource": "*", "effect": "allow" }` is converted to `ask` and reviewed. Any `allow` from a more specific rule stays `allow` untouched.
+- **Allow always** replies are observed through the permission event stream and reconstructed as saved `allow` rules, so matching later requests are not converted back to `ask`. OpenCode does not expose saved project approvals in `Agent.Info.permissions` or in the permission event itself, so the plugin retains rules from live `permission.asked`/`permission.replied` events.
 - Prior permission replies and judge denials are retained per session and included as evidence in later reviews.
 
 ## Install

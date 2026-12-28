@@ -120,3 +120,19 @@ test("missing rules or empty rules are unknown", () => {
   assert.equal(classifyAllowOrigin(undefined, "shell", ["ls"]), "unknown")
   assert.equal(classifyAllowOrigin([], "shell", ["ls"]), "unknown")
 })
+
+test("saved 'Allow always' rules count as explicit specific approvals", () => {
+  const rules: PermissionRule[] = [
+    ...BASE_POLICY,
+    { action: "shell", resource: "ls *", effect: "allow", saved: true },
+  ]
+  assert.equal(classifyAllowOrigin(rules, "shell", ["ls -la"]), "specific")
+  assert.equal(classifyAllowOrigin(rules, "shell", ["rm -rf dist"]), "catch-all")
+
+  // Even a wildcard-shaped saved approval is a human Allow always decision.
+  const wildcardSaved: PermissionRule[] = [
+    ...BASE_POLICY,
+    { action: "*", resource: "*", effect: "allow", saved: true },
+  ]
+  assert.equal(classifyAllowOrigin(wildcardSaved, "shell", ["ls -la"]), "specific")
+})

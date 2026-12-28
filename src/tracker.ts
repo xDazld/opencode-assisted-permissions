@@ -1,4 +1,4 @@
-import type { PermissionRequestSnapshot } from "./types.js"
+import type { PermissionRequestSnapshot, PermissionRule } from "./types.js"
 
 export type RetainedDecisionSource = "human_response" | "assisted_approval"
 export type RetainedDecisionResult = "approved" | "denied"
@@ -19,6 +19,7 @@ export interface PermissionAskedData {
   readonly sessionID?: string
   readonly action?: string
   readonly resources?: readonly string[]
+  readonly save?: readonly string[]
   readonly metadata?: Record<string, unknown>
   readonly source?: { readonly type: "tool"; readonly messageID: string; readonly id: string }
   readonly agent?: string
@@ -32,6 +33,7 @@ export interface PermissionRepliedData {
 
 interface PendingPermission {
   readonly request: PermissionRequestSnapshot
+  readonly save: readonly string[]
 }
 
 function asSnapshot(data: PermissionAskedData): PermissionRequestSnapshot | undefined {
@@ -55,12 +57,16 @@ function asSnapshot(data: PermissionAskedData): PermissionRequestSnapshot | unde
 export class SessionTracker {
   private readonly pending = new Map<string, PendingPermission>()
   private readonly decisions = new Map<string, RetainedDecision[]>()
+  private readonly savedApprovals: PermissionRule[] = []
   private sequence = 0
 
   recordAsked(data: PermissionAskedData): void {
     const request = asSnapshot(data)
     if (!request || typeof data.id !== "string") return
-    this.pending.set(data.id, { request })
+    const save = Array.isArray(data.save)
+      ? data.save.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+      : []
+    this.pending.set(data.id, { request, save })
   }
 
   recordReplied(data: PermissionRepliedData): void {
@@ -70,6 +76,16 @@ export class SessionTracker {
     if (!pending) return
     const reply = data.reply === "once" || data.reply === "always" || data.reply === "reject" ? data.reply : undefined
     if (!reply) return
+    if (reply === "always") {
+      for (const resource of pending.save) {
+        this.rememberSavedApproval({
+          action: pending.request.action,
+          resource,
+          effect: "allow",
+          saved: true,
+        })
+      }
+    }
     this.append({
       sequence: ++this.sequence,
       source: "human_response",
@@ -77,6 +93,25 @@ export class SessionTracker {
       reply,
       request: pending.request,
     })
+  }
+
+  /**
+   * Rules reconstructed from "Allow always" replies in this plugin instance.
+   * OpenCode applies saved project approvals during rule evaluation but does not
+   * include them in Agent.Info.permissions or the permission event, so the plugin
+   * must retain them from the permission.asked/permission.replied event stream.
+   */
+  getSavedApprovals(): readonly PermissionRule[] {
+    return this.savedApprovals
+  }
+
+  private rememberSavedApproval(rule: PermissionRule): void {
+    const existing = this.savedApprovals.findIndex(
+      (entry) => entry.action === rule.action && entry.resource === rule.resource,
+    )
+    if (existing >= 0) this.savedApprovals.splice(existing, 1)
+    this.savedApprovals.push(rule)
+    if (this.savedApprovals.length > 200) this.savedApprovals.shift()
   }
 
   recordJudgeDecision(

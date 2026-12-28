@@ -78,7 +78,9 @@ export function classifyAllowOrigin(
   for (const resource of checked) {
     const winner = findWinningRule(rules, action, resource)
     if (!winner || winner.effect !== "allow") return "unknown"
-    if (isCatchAllAllowRule(winner)) sawCatchAll = true
+    // A rule reconstructed from a human "Allow always" reply is an explicit
+    // approval, even if its pattern happens to be the catch-all shape.
+    if (!winner.saved && isCatchAllAllowRule(winner)) sawCatchAll = true
   }
   return sawCatchAll ? "catch-all" : "specific"
 }
