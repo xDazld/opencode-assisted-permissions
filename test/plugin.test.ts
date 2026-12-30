@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import plugin, { COMMAND_NAME, PLUGIN_ID } from "../src/index.ts"
+import { Effect, Stream } from "effect"
+import plugin, { COMMAND_NAME, COPILOT_JUDGE_SYSTEM_PROMPT, PLUGIN_ID } from "../src/index.ts"
 
 const BASE_POLICY = [
   { action: "*", resource: "*", effect: "allow" },
@@ -116,6 +117,8 @@ test("setup registers the permission evaluate hook and auto-approves safe asks",
   assert.equal(event.effect, "allow")
   assert.match(event.message, /Assisted Permissions approved/)
   assert.equal(harness.generateCalls.length, 1)
+  assert.equal(harness.generateCalls[0].system, COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd())
+  assert.ok(!harness.generateCalls[0].prompt.includes(COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd()))
   assert.equal(harness.commands.length, 1)
   assert.equal(harness.commands[0].name, COMMAND_NAME)
   assert.equal(typeof harness.rpcHandlers.status, "function")
@@ -332,4 +335,70 @@ test("event tracking retains human permission replies for later judge prompts", 
   assert.match(harness.generateCalls[0].prompt, /Retained permission evidence/)
   assert.match(harness.generateCalls[0].prompt, /"source":"human_response"/)
   if (typeof cleanup === "function") await cleanup()
+})
+
+test("effect entrypoint forwards the judge policy through the raw generate.text system field", async () => {
+  let evaluate: ((event: any) => any) | undefined
+  const generateCalls: any[] = []
+  const rawHost: any = {
+    options: {},
+    location: {
+      directory: "/repo",
+      project: { id: "proj", directory: "/repo", canonical: "/repo" },
+    },
+    agent: {
+      get: () => Effect.succeed({ data: { id: "build", permissions: BASE_POLICY } }),
+      list: () => Effect.succeed({ data: [] }),
+    },
+    session: {
+      context: () => Effect.succeed([{ id: "m1", type: "user", text: "Show me files." }]),
+      get: () => Effect.succeed({ model: { providerID: "test", id: "judge" } }),
+      synthetic: () => Effect.succeed(undefined),
+    },
+    model: {
+      list: () => Effect.succeed({ data: [] }),
+      default: () => Effect.succeed({ data: undefined }),
+    },
+    permission: {
+      hook: (_name: string, callback: (event: any) => any) => {
+        evaluate = callback
+        return Effect.succeed({ dispose: Effect.void })
+      },
+    },
+    command: {
+      transform: (callback: (editor: any) => void) => {
+        callback({ add: () => {} })
+        return Effect.succeed({ dispose: Effect.void })
+      },
+    },
+    rpc: {
+      register: () =>
+        Effect.succeed({
+          dispose: Effect.void,
+          events: { emit: () => Effect.void },
+        }),
+    },
+    event: {
+      subscribe: () => Stream.empty,
+    },
+    experimental: {
+      generate: {
+        text: (input: any) => {
+          generateCalls.push(input)
+          return Effect.succeed({ text: "ALLOW: safe read-only command" })
+        },
+        decisions: () => Effect.succeed({ answers: [] }),
+      },
+    },
+  }
+
+  await Effect.runPromise(Effect.scoped(plugin.effect(rawHost)))
+  assert.equal(typeof evaluate, "function")
+  const event = makeEvent()
+  await Effect.runPromise(evaluate!(event))
+  assert.equal(event.effect, "allow")
+  assert.equal(generateCalls.length, 1)
+  assert.equal(generateCalls[0].system, COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd())
+  assert.match(generateCalls[0].prompt, /## Session context/)
+  assert.ok(!generateCalls[0].prompt.includes(COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd()))
 })

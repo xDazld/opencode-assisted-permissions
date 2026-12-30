@@ -84,6 +84,7 @@ export interface SessionMessage {
 
 export interface GenerateTextInput {
   readonly prompt: string
+  readonly system?: string
   readonly model?: JudgeModelRef
 }
 

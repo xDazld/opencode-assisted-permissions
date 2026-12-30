@@ -5,7 +5,7 @@ import {
   type DecisionPreflightOutcome,
 } from "./decision.js"
 import { classifyAllowOrigin, type AllowOrigin } from "./permissions.js"
-import { buildDecisionPrompt, buildJudgePrompt, renderPermissionRequest } from "./prompt.js"
+import { buildDecisionPrompt, buildJudgeRequest, renderPermissionRequest } from "./prompt.js"
 import { renderTranscript } from "./transcript.js"
 import type {
   AgentInfoLike,
@@ -239,13 +239,13 @@ export class AssistedPermissionsReviewer {
       })
     }
 
-    const prompt = buildJudgePrompt(promptInput)
+    const request = buildJudgeRequest(promptInput)
 
     let rawReply: string
     try {
       const model = await this.resolveJudgeModel(event.sessionID)
       rawReply = await withTimeout(
-        this.invokeJudge(prompt, model),
+        this.invokeJudge(request, model),
         this.options.timeoutMs,
         "Assisted Permissions judge request",
       )
@@ -510,7 +510,10 @@ export class AssistedPermissionsReviewer {
     return model.variant
   }
 
-  private async invokeJudge(prompt: string, model: JudgeModelRef | undefined): Promise<string> {
+  private async invokeJudge(
+    request: { readonly system: string; readonly prompt: string },
+    model: JudgeModelRef | undefined,
+  ): Promise<string> {
     const generator = this.ctx.experimental?.generate?.text
       ? this.ctx.experimental.generate
       : this.ctx.generate?.text
@@ -520,7 +523,8 @@ export class AssistedPermissionsReviewer {
       throw new Error("no model generation API is available")
     }
     const result = await generator.text({
-      prompt,
+      system: request.system,
+      prompt: request.prompt,
       ...(model ? { model } : {}),
     })
     if (typeof result === "string") return result

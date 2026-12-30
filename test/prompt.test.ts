@@ -5,6 +5,7 @@ import path from "node:path"
 import {
   buildDecisionPrompt,
   buildJudgePrompt,
+  buildJudgeRequest,
   COPILOT_JUDGE_SYSTEM_PROMPT,
   CUSTOM_INSTRUCTIONS_PREAMBLE,
   renderPermissionRequest,
@@ -90,6 +91,24 @@ test("builds a complete prompt with transcript, retained decisions and custom in
   assert.match(prompt, new RegExp(escapeRegExp(CUSTOM_INSTRUCTIONS_PREAMBLE)))
   assert.match(prompt, /Never allow network access\./)
   assert.ok(prompt.endsWith(VERDICT_FORMAT_REMINDER))
+})
+
+test("buildJudgeRequest keeps the constant policy in system and the changing review in prompt", () => {
+  const input = {
+    event,
+    location,
+    transcriptText: "[human #1] Clean the build output",
+    humanMessageCount: 1,
+    decisions: [],
+    messages: [],
+    options: { instructions: "", maxRetainedDecisions: 50, maxActionChars: 64_000 },
+  }
+  const request = buildJudgeRequest(input)
+  assert.equal(request.system, COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd())
+  assert.ok(!request.prompt.includes(COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd()))
+  assert.match(request.prompt, /^## Session context/)
+  assert.ok(request.prompt.endsWith(VERDICT_FORMAT_REMINDER))
+  assert.equal(buildJudgePrompt(input), [request.system, request.prompt].join("\n\n"))
 })
 
 test("omits retained decision and custom instruction sections when empty", () => {

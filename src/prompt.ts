@@ -189,17 +189,33 @@ function buildContextSections(input: JudgePromptInput): string[] {
   return sections
 }
 
+export interface JudgeRequest {
+  /** Constant safety-judge policy, suitable for a cacheable system prompt. */
+  readonly system: string
+  /** Per-review context, transcript, action and verdict reminder. */
+  readonly prompt: string
+}
+
 /**
- * Assembles the prompt sent to the judge: Copilot's safety-judge policy, then session
+ * Builds the judge request with Copilot's safety-judge policy separated from the
+ * per-review prompt. Sending the policy as the system prompt gives providers a stable
+ * prefix to cache while the transcript and proposed action change.
+ */
+export function buildJudgeRequest(input: JudgePromptInput): JudgeRequest {
+  return {
+    system: COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd(),
+    prompt: [...buildContextSections(input), VERDICT_FORMAT_REMINDER].join("\n\n"),
+  }
+}
+
+/**
+ * Assembles the complete prompt text: Copilot's safety-judge policy, then session
  * context and transcript, retained permission evidence, the permission request JSON,
  * untrusted tool metadata, optional user instructions, and the verdict reminder.
  */
 export function buildJudgePrompt(input: JudgePromptInput): string {
-  return [
-    COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd(),
-    ...buildContextSections(input),
-    VERDICT_FORMAT_REMINDER,
-  ].join("\n\n")
+  const request = buildJudgeRequest(input)
+  return [request.system, request.prompt].join("\n\n")
 }
 
 /**

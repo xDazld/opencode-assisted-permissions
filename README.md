@@ -17,7 +17,7 @@ The judge policy text in `src/copilot-judge-prompt.ts` was extracted from the Co
 - Permission modes: `assisted`, `manual`, `allow-all`.
 - `assisted`: an LLM safety judge reviews `ask` requests using the session transcript, proposed action and retained permission decisions.
 - Copilot's **C4 Assisted Permissions** decision-model preflight is included: when an OpenCode decision model is available, the plugin asks the C4 risk predicates first. Near-certain mandatory-class answers settle `DENY` or auto-approve with `AUTO_APPROVE: The decision model found no risk that needs review.`; inconclusive answers, timeouts and decision-model errors fall back to the generative judge.
-- The generative judge is a chat/completion model. A judge reply is accepted only when the first word is `ALLOW:` or `DENY:`.
+- The generative judge is a chat/completion model. A judge reply is accepted only when the first word is `ALLOW:` or `DENY:`. The constant judge policy is sent as the request's system prompt while the transcript and proposed action stay in the user prompt, so providers can reuse the cached policy prefix across reviews.
 - Judge failures, malformed replies, timeouts, oversized requests and unreadable session history **fail closed** to the normal user prompt.
 - Explicit OpenCode `deny` rules still win: OpenCode does not invoke the hook for them, and the plugin never changes `deny` into `allow`.
 - In `assisted` mode, an `allow` produced only by the base catch-all rule `{ "action": "*", "resource": "*", "effect": "allow" }` is converted to `ask` and reviewed. Any `allow` from a more specific rule stays `allow` untouched.

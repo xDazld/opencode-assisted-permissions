@@ -1,10 +1,10 @@
-import { Plugin } from "@opencode/plugin"
 import type { PermissionMode } from "./config.js"
 import { PERMISSION_MODES, resolveOptions } from "./config.js"
 import { AssistedPermissionsApi } from "./rpc.js"
 import { AssistedPermissionsReviewer, INVALID_VERDICT_MESSAGE } from "./reviewer.js"
 import { SessionTracker } from "./tracker.js"
 import type { AssistedPermissionsContext, PermissionEvaluation } from "./types.js"
+import { createEffectEntrypoint } from "./effect-adapter.js"
 
 export { AssistedPermissionsApi } from "./rpc.js"
 export {
@@ -45,6 +45,7 @@ export {
   COPILOT_JUDGE_SYSTEM_PROMPT,
   buildDecisionPrompt,
   buildJudgePrompt,
+  buildJudgeRequest,
   renderPermissionRequest,
   resolveOpenCodeTemporaryDirectory,
   TEMP_DIRECTORY_NOTE,
@@ -191,9 +192,9 @@ function startEventTracking(
   return controller
 }
 
-export default Plugin.define({
+const plugin = {
   id: PLUGIN_ID,
-  async setup(ctx) {
+  async setup(ctx: AssistedPermissionsContext) {
     const context = ctx as unknown as AssistedPermissionsContext
     const options = resolveOptions(context.options)
     const logger = options.debug
@@ -251,4 +252,9 @@ export default Plugin.define({
       ])
     }
   },
-})
+}
+
+export default {
+  ...plugin,
+  effect: createEffectEntrypoint(plugin.setup),
+}
