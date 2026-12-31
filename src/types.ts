@@ -128,6 +128,17 @@ export interface ModelListEntry {
   readonly variants?: ReadonlyArray<{ readonly id?: string }>
 }
 
+export interface ToolExecuteAfterEvent {
+  readonly tool: string
+  readonly sessionID: string
+  readonly messageID: string
+  readonly id: string
+  readonly input: unknown
+  readonly status: "completed" | "error"
+  readonly result?: { metadata?: Record<string, unknown>; [key: string]: unknown }
+  readonly error?: { metadata?: Record<string, unknown>; [key: string]: unknown }
+}
+
 export interface AssistedPermissionsContext {
   readonly options?: Record<string, unknown>
   readonly location?: {
@@ -166,6 +177,12 @@ export interface AssistedPermissionsContext {
     hook(
       name: "evaluate",
       callback: (event: PermissionEvaluation) => Promise<void> | void,
+    ): Promise<{ dispose?(): Promise<void> | void }>
+  }
+  readonly tool?: {
+    hook(
+      name: "execute.after",
+      callback: (event: ToolExecuteAfterEvent) => Promise<void> | void,
     ): Promise<{ dispose?(): Promise<void> | void }>
   }
   readonly experimental?: {

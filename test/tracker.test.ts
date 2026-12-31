@@ -58,3 +58,22 @@ test("duplicate saved approvals are deduplicated and moved to the end", () => {
     ["git status *", "ls *"],
   )
 })
+
+test("retained decisions record whether a human or Assisted Permissions decided", () => {
+  const tracker = new SessionTracker()
+  tracker.recordAsked(ask({ id: "perm_1" }))
+  tracker.recordReplied({ sessionID: "ses_1", requestID: "perm_1", reply: "once" })
+  tracker.recordJudgeDecision(
+    {
+      sessionID: "ses_1",
+      action: "shell",
+      resources: ["git push origin main"],
+      source: { type: "tool", messageID: "m2", id: "call_2" },
+    },
+    "denied",
+    "needs confirmation",
+  )
+  const decisions = tracker.getDecisions("ses_1")
+  assert.equal(decisions[0]!.approvalSource, "human")
+  assert.equal(decisions[1]!.approvalSource, "assisted")
+})

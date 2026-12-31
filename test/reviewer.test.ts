@@ -657,3 +657,90 @@ test("omitted decisionModel skips preflight when no decision model is listed", a
   assert.equal(outcome.reason, "no decision model")
   assert.equal(calls.length, 1)
 })
+
+test("review outcomes report policy, human and assisted approval sources", async () => {
+  const assisted = makeContext("ALLOW: safe local command")
+  const assistedReviewer = new AssistedPermissionsReviewer(
+    assisted.context,
+    new SessionTracker(),
+    resolveOptions({}),
+  )
+  assert.equal((await assistedReviewer.review(makeEvent())).approvalSource, "assisted")
+
+  const manual = makeContext("ALLOW: should not run")
+  const manualReviewer = new AssistedPermissionsReviewer(
+    manual.context,
+    new SessionTracker(),
+    resolveOptions({ mode: "manual" }),
+  )
+  assert.equal((await manualReviewer.review(makeEvent({ effect: "ask" }))).approvalSource, "human")
+  assert.equal((await manualReviewer.review(makeEvent({ effect: "allow" }))).approvalSource, "policy")
+
+  const allowAll = makeContext("ALLOW: should not run")
+  const allowAllReviewer = new AssistedPermissionsReviewer(
+    allowAll.context,
+    new SessionTracker(),
+    resolveOptions({ mode: "allow-all" }),
+  )
+  assert.equal((await allowAllReviewer.review(makeEvent({ effect: "ask" }))).approvalSource, "policy")
+  assert.equal((await allowAllReviewer.review(makeEvent({ effect: "allow" }))).approvalSource, "policy")
+})
+
+test("review outcomes report policy for configured exclusions and specific allows", async () => {
+  const excluded = makeContext("ALLOW: should not run")
+  const excludedReviewer = new AssistedPermissionsReviewer(
+    excluded.context,
+    new SessionTracker(),
+    resolveOptions({ alwaysAskActions: ["shell"] }),
+  )
+  const excludedOutcome = await excludedReviewer.review(makeEvent())
+  assert.equal(excludedOutcome.allowed, false)
+  assert.equal(excludedOutcome.approvalSource, "policy")
+  assert.equal(excluded.calls.length, 0)
+
+  const specific = makeContext("ALLOW: should not run")
+  ;(specific.context as any).agent = {
+    get: async () => ({
+      data: {
+        id: "build",
+        permissions: [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "shell", resource: "ls *", effect: "allow" },
+        ],
+      },
+    }),
+  }
+  const specificReviewer = new AssistedPermissionsReviewer(
+    specific.context,
+    new SessionTracker(),
+    resolveOptions({}),
+  )
+  const specificOutcome = await specificReviewer.review(makeEvent({ effect: "allow" }))
+  assert.equal(specificOutcome.allowed, true)
+  assert.equal(specificOutcome.approvalSource, "policy")
+  assert.equal(specific.calls.length, 0)
+})
+
+test("judge denials and failures report the assisted approval source", async () => {
+  const denied = makeContext("DENY: needs a human")
+  const deniedReviewer = new AssistedPermissionsReviewer(
+    denied.context,
+    new SessionTracker(),
+    resolveOptions({}),
+  )
+  const deniedOutcome = await deniedReviewer.review(makeEvent())
+  assert.equal(deniedOutcome.allowed, false)
+  assert.equal(deniedOutcome.approvalSource, "assisted")
+
+  const failed = makeContext(() => {
+    throw new Error("boom")
+  })
+  const failedReviewer = new AssistedPermissionsReviewer(
+    failed.context,
+    new SessionTracker(),
+    resolveOptions({}),
+  )
+  const failedOutcome = await failedReviewer.review(makeEvent())
+  assert.equal(failedOutcome.allowed, false)
+  assert.equal(failedOutcome.approvalSource, "assisted")
+})

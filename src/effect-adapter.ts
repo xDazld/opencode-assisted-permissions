@@ -80,6 +80,18 @@ export function createEffectEntrypoint(setup: PromiseSetup) {
               ),
             ),
         },
+        ...(host.tool
+          ? {
+              tool: {
+                hook: (name, callback) =>
+                  register(
+                    host.tool.hook(name, (event: any) =>
+                      Effect.promise(() => Promise.resolve(callback(event))),
+                    ),
+                  ),
+              },
+            }
+          : {}),
         command: {
           transform: (callback) =>
             register(

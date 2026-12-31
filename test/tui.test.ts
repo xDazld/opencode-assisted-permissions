@@ -1,7 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import tuiPlugin, { TUI_PLUGIN_ID } from "../src/tui.tsx"
-import { pendingPermissionReasons } from "../src/tui-reasons.ts"
+import { pendingPermissionBanner, pendingPermissionReasons } from "../src/tui-reasons.ts"
+import { APPROVAL_METADATA_KEY, APPROVAL_SOURCE_ICONS } from "../src/approval-source.ts"
 
 function makeTuiContext(permissions: any[] = []) {
   const slots: any[] = []
@@ -87,4 +88,91 @@ test("pendingPermissionReasons falls back to an index id when the request has no
 test("pendingPermissionReasons tolerates missing lists", () => {
   assert.deepEqual(pendingPermissionReasons(undefined), [])
   assert.deepEqual(pendingPermissionReasons([]), [])
+})
+
+test("pendingPermissionBanner shows an assisted icon for Assisted Permissions messages", () => {
+  assert.deepEqual(
+    pendingPermissionBanner([
+      {
+        id: "per_1",
+        message: "  Assisted Permissions declined: destructive command  ",
+      },
+      { id: "per_2", message: "Assisted Permissions declined: outside network target" },
+    ]),
+    {
+      id: "per_1",
+      source: "assisted",
+      icon: APPROVAL_SOURCE_ICONS.assisted,
+      label: "Assisted Permissions",
+      message: "Assisted Permissions declined: destructive command",
+    },
+  )
+})
+
+test("pendingPermissionBanner uses metadata and classifies policy messages", () => {
+  assert.deepEqual(
+    pendingPermissionBanner([
+      {
+        id: "per_1",
+        message: "This action is too long to review in full, so it requires explicit approval.",
+      },
+    ]),
+    {
+      id: "per_1",
+      source: "policy",
+      icon: APPROVAL_SOURCE_ICONS.policy,
+      label: "Policy approval",
+      message: "This action is too long to review in full, so it requires explicit approval.",
+    },
+  )
+
+  assert.deepEqual(
+    pendingPermissionBanner([
+      {
+        id: "per_2",
+        message: "Assisted Permissions declined: overridden by metadata",
+        metadata: {
+          [APPROVAL_METADATA_KEY]: {
+            source: "policy",
+            icon: APPROVAL_SOURCE_ICONS.policy,
+            label: "Policy approval",
+          },
+        },
+      },
+    ]),
+    {
+      id: "per_2",
+      source: "policy",
+      icon: APPROVAL_SOURCE_ICONS.policy,
+      label: "Policy approval",
+      message: "Assisted Permissions declined: overridden by metadata",
+    },
+  )
+})
+
+test("pendingPermissionBanner defaults a plain prompt to human and works without a message", () => {
+  assert.deepEqual(pendingPermissionBanner([{ id: "per_1" }]), {
+    id: "per_1",
+    source: "human",
+    icon: APPROVAL_SOURCE_ICONS.human,
+    label: "Human approval",
+  })
+  assert.deepEqual(pendingPermissionBanner([{ message: "   " }]), {
+    id: "0",
+    source: "human",
+    icon: APPROVAL_SOURCE_ICONS.human,
+    label: "Human approval",
+  })
+})
+
+test("pendingPermissionBanner only shows the head of the queue and tolerates missing lists", () => {
+  assert.equal(pendingPermissionBanner(undefined), undefined)
+  assert.equal(pendingPermissionBanner([]), undefined)
+  assert.equal(
+    pendingPermissionBanner([
+      { id: "per_1" },
+      { id: "per_2", message: "Assisted Permissions declined: not shown yet" },
+    ])?.id,
+    "per_1",
+  )
 })

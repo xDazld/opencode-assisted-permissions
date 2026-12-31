@@ -1,3 +1,12 @@
+import {
+  approvalIcon,
+  approvalLabel,
+  resolveApprovalSource,
+  type ApprovalSource,
+} from "./approval-source.js"
+
+export * from "./approval-source.js"
+
 export interface PendingPermissionReason {
   readonly id: string
   readonly message: string
@@ -5,6 +14,15 @@ export interface PendingPermissionReason {
 
 export interface PermissionReasonSource {
   readonly id?: string
+  readonly message?: string
+  readonly metadata?: unknown
+}
+
+export interface PendingPermissionBanner {
+  readonly id: string
+  readonly source: ApprovalSource
+  readonly icon: string
+  readonly label: string
   readonly message?: string
 }
 
@@ -29,4 +47,28 @@ export function pendingPermissionReasons(
       message,
     },
   ]
+}
+
+/**
+ * Builds the icon badge for the head pending permission request. The source
+ * comes from request metadata written by the server plugin, falling back to
+ * the request message, and finally to `human` for a plain permission prompt.
+ * Unlike `pendingPermissionReasons`, this also returns an entry for a request
+ * with no reason message so every pending tool call gets an approval-source
+ * icon.
+ */
+export function pendingPermissionBanner(
+  requests: ReadonlyArray<PermissionReasonSource> | undefined,
+): PendingPermissionBanner | undefined {
+  const request = requests?.[0]
+  if (!request) return undefined
+  const source = resolveApprovalSource(request) ?? "human"
+  const message = typeof request.message === "string" ? request.message.trim() : ""
+  return {
+    id: typeof request.id === "string" && request.id ? request.id : "0",
+    source,
+    icon: approvalIcon(source),
+    label: approvalLabel(source),
+    ...(message ? { message } : {}),
+  }
 }

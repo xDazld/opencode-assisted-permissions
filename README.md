@@ -86,9 +86,23 @@ OpenCode's TUI permission dialog does not render that `message` field, so the pa
 slot, directly above the permission prompt. Only the reason for the request the permission dialog is currently
 showing (the head of the pending queue) is rendered, so parallel requests that all require approval present their
 reasons one at a time in sync with the dialog rather than as a wall of banners. The banner stays visible for as long
-as its permission request is pending, rather than disappearing after a toast timeout. Clients using the permission
-API can also read the reason from `request.message`. The plugin's `debug: true` option logs the same reasons to the
-server console.
+as its permission request is pending, rather than disappearing after a toast timeout. Each banner starts with an
+approval-source icon so the active tool call's approval path is visible at a glance:
+
+- `⚙ Policy approval` — the prompt is governed by permission policy (for example a request excluded through
+  `alwaysAskActions`, or an action too long to review). Permission-rule allows, including `allow-all`, also report the
+  `policy` approval source on `ReviewOutcome.approvalSource`.
+- `◉ Human approval` — the request is waiting for your explicit approval (for example in `manual` mode, or a plain
+  ask with no Assisted Permissions reason).
+- `△ Assisted Permissions` — the request was reviewed by Assisted Permissions and needs confirmation (or the judge
+  could not settle it).
+
+OpenCode's TUI plugin API has no slot for individual transcript tool-call rows, so the icon is rendered on the
+permission banner directly above the active tool call's prompt. When a request stays pending, the server also
+annotates the permission request's metadata under `metadata.assistedPermissions` with `{ source, icon, label }`
+(`source` is `"policy"`, `"human"`, or `"assisted"`), so clients can render the same provenance elsewhere. Clients
+using the permission API can also read the reason from `request.message`. The plugin's `debug: true` option logs the
+same reasons to the server console.
 
 ## Session controls
 
@@ -146,4 +160,4 @@ bun run typecheck
 
 The project uses Bun for dependency management (`bun.lock`) and the test runner. `bun run typecheck` uses the `tsc` on your `PATH`, so neither `typescript` nor `tsx` needs to be declared in `devDependencies` when those tools are installed system-wide. The remaining dev dependencies provide OpenCode/OpenTUI type declarations for local typechecking.
 
-The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, permission-rule classification and wildcard matching, reviewer fail-closed paths, decision-model preflight, session mode controls, RPC, and event-based decision retention.
+The test suite covers verdict parsing, option resolution, transcript rendering, prompt assembly, permission-rule classification and wildcard matching, reviewer fail-closed paths, decision-model preflight, approval-source classification and icons, session mode controls, RPC, and event-based decision retention.

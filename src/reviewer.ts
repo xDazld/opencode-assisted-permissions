@@ -1,3 +1,4 @@
+import type { ApprovalSource } from "./approval-source.js"
 import type { AssistedPermissionsOptions, JudgeModelRef, PermissionMode } from "./config.js"
 import {
   DECISION_QUESTIONS,
@@ -38,6 +39,8 @@ export interface ReviewOutcome {
   readonly failure?: string
   /** True when an allow from the default `{ action: "*", resource: "*", effect: "allow" }` rule was reviewed. */
   readonly convertedDefaultAllow?: boolean
+  /** Who supplied (or is being asked to supply) the permission for this request. */
+  readonly approvalSource?: ApprovalSource
 }
 
 export interface ReviewStats {
@@ -121,17 +124,22 @@ export class AssistedPermissionsReviewer {
 
     const mode = this.getMode(event.sessionID)
     if (mode === "manual") {
-      if (event.effect === "allow") return { allowed: true, reviewed: false }
+      if (event.effect === "allow") {
+        return { allowed: true, reviewed: false, approvalSource: "policy" }
+      }
       this.logger("manual approval mode; leaving request for the user", { action: event.action })
-      return { allowed: false, reviewed: false }
+      return { allowed: false, reviewed: false, approvalSource: "human" }
     }
 
     if (mode === "allow-all") {
-      if (event.effect === "allow") return { allowed: true, reviewed: false }
+      if (event.effect === "allow") {
+        return { allowed: true, reviewed: false, approvalSource: "policy" }
+      }
       this.logger("allow-all mode; approving request", { action: event.action })
       return {
         allowed: true,
         reviewed: false,
+        approvalSource: "policy",
         message: "Assisted Permissions approved (allow-all mode).",
       }
     }
@@ -144,7 +152,7 @@ export class AssistedPermissionsReviewer {
           action: event.action,
           resources: event.resources,
         })
-        return { allowed: true, reviewed: false }
+        return { allowed: true, reviewed: false, approvalSource: "policy" }
       }
       convertedDefaultAllow = true
       this.logger("converting a default catch-all allow to ask for review", {
@@ -163,6 +171,7 @@ export class AssistedPermissionsReviewer {
       return {
         allowed: false,
         reviewed: false,
+        approvalSource: "policy",
         message: `Assisted Permissions does not review "${event.action}" requests; asking for confirmation.`,
       }
     }
@@ -172,6 +181,7 @@ export class AssistedPermissionsReviewer {
       return {
         allowed: false,
         reviewed: false,
+        approvalSource: "policy",
         message: ACTION_TOO_LONG_MESSAGE,
         failure: "action-too-long",
       }
@@ -212,6 +222,7 @@ export class AssistedPermissionsReviewer {
       return {
         allowed: true,
         reviewed: true,
+        approvalSource: "assisted",
         reason: preflight.reason,
         message: `Assisted Permissions approved: ${preflight.reason}`,
       }
@@ -229,6 +240,7 @@ export class AssistedPermissionsReviewer {
       return {
         allowed: false,
         reviewed: true,
+        approvalSource: "assisted",
         reason: preflight.reason,
         message: `Assisted Permissions declined: ${preflight.reason}`,
       }
@@ -266,6 +278,7 @@ export class AssistedPermissionsReviewer {
       return {
         allowed: true,
         reviewed: true,
+        approvalSource: "assisted",
         verdict,
         reason: verdict.reason,
         message: `Assisted Permissions approved: ${verdict.reason || "no reason given"}`,
@@ -279,6 +292,7 @@ export class AssistedPermissionsReviewer {
     return {
       allowed: false,
       reviewed: true,
+      approvalSource: "assisted",
       verdict,
       reason: verdict.reason,
       message: `Assisted Permissions declined: ${verdict.reason || "no reason given"}`,
@@ -422,6 +436,7 @@ export class AssistedPermissionsReviewer {
     return {
       allowed: false,
       reviewed: false,
+      approvalSource: "assisted",
       failure: reason,
       message: `${INVALID_VERDICT_MESSAGE} (${reason}) Asking the user to confirm.`,
     }

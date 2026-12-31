@@ -1,3 +1,4 @@
+import { annotateApprovalMetadata, type ApprovalSource } from "./approval-source.js"
 import type { PermissionMode } from "./config.js"
 import { PERMISSION_MODES, resolveOptions } from "./config.js"
 import { AssistedPermissionsApi } from "./rpc.js"
@@ -14,6 +15,23 @@ export {
   type ReviewOutcome,
   type ReviewStats,
 } from "./reviewer.js"
+export {
+  APPROVAL_ICONS,
+  APPROVAL_LABELS,
+  APPROVAL_METADATA_KEY,
+  APPROVAL_SOURCES,
+  APPROVAL_SOURCE_ICONS,
+  APPROVAL_SOURCE_LABELS,
+  annotateApprovalMetadata,
+  approvalBadge,
+  approvalIcon,
+  approvalLabel,
+  approvalSourceFromMessage,
+  approvalSourceFromMetadata,
+  isApprovalSource,
+  resolveApprovalSource,
+  type ApprovalSource,
+} from "./approval-source.js"
 export {
   DEFAULT_OPTIONS,
   PERMISSION_MODES,
@@ -63,6 +81,12 @@ export {
   matchPermissionRule,
   type AllowOrigin,
 } from "./permissions.js"
+export {
+  pendingPermissionBanner,
+  pendingPermissionReasons,
+  type PendingPermissionBanner,
+  type PendingPermissionReason,
+} from "./tui-reasons.js"
 export type {
   AgentInfoLike,
   AssistedPermissionsContext,
@@ -206,12 +230,27 @@ const plugin = {
     const tracker = new SessionTracker()
     const reviewer = new AssistedPermissionsReviewer(context, tracker, options, logger)
     const eventController = startEventTracking(context, tracker, logger)
+    const approvalSources = new Map<string, ApprovalSource>()
+    const toolSourceKey = (messageID: string, id: string) => `${messageID}\u0000${id}`
 
     const permissionRegistration = await ctx.permission.hook("evaluate", async (event) => {
       const permissionEvent = event as PermissionEvaluation
       const originalEffect = permissionEvent.effect
       try {
         const outcome = await reviewer.review(permissionEvent)
+        if (outcome.approvalSource && permissionEvent.source?.type === "tool") {
+          approvalSources.set(
+            toolSourceKey(permissionEvent.source.messageID, permissionEvent.source.id),
+            outcome.approvalSource,
+          )
+          if (approvalSources.size > 1000) {
+            const oldest = approvalSources.keys().next().value
+            if (oldest !== undefined) approvalSources.delete(oldest)
+          }
+        }
+        if (!outcome.allowed && outcome.approvalSource) {
+          annotateApprovalMetadata(permissionEvent.metadata, outcome.approvalSource)
+        }
         if (originalEffect === "allow") {
           if (!outcome.convertedDefaultAllow) return
           if (outcome.allowed) {
@@ -242,6 +281,25 @@ const plugin = {
 
     const commandRegistration = await registerCommand(context, reviewer, logger)
     const rpcRegistration = await registerRpc(context, reviewer, logger)
+    const toolRegistration = context.tool?.hook
+      ? await context.tool
+          .hook("execute.after", (event) => {
+            const key = toolSourceKey(event.messageID, event.id)
+            const source = approvalSources.get(key)
+            if (!source) return
+            const target = event.status === "completed" ? event.result : event.error
+            if (!target || typeof target !== "object") return
+            if (!target.metadata || typeof target.metadata !== "object" || Array.isArray(target.metadata)) {
+              target.metadata = {}
+            }
+            annotateApprovalMetadata(target.metadata, source)
+            approvalSources.delete(key)
+          })
+          .catch((error) => {
+            logger("could not register the tool hook", error)
+            return undefined
+          })
+      : undefined
 
     return async () => {
       eventController.abort()
@@ -249,6 +307,7 @@ const plugin = {
         permissionRegistration?.dispose?.(),
         commandRegistration?.dispose?.(),
         rpcRegistration?.dispose?.(),
+        toolRegistration?.dispose?.(),
       ])
     }
   },

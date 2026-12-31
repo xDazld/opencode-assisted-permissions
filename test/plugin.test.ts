@@ -402,3 +402,137 @@ test("effect entrypoint forwards the judge policy through the raw generate.text 
   assert.match(generateCalls[0].prompt, /## Session context/)
   assert.ok(!generateCalls[0].prompt.includes(COPILOT_JUDGE_SYSTEM_PROMPT.trimEnd()))
 })
+
+test("permission hook annotates pending requests with their approval source", async () => {
+  const assisted = makePluginContext({}, "DENY: needs confirmation")
+  const assistedCleanup = await plugin.setup(assisted.context)
+  const assistedEvent = makeEvent()
+  await assisted.getEvaluate()!(assistedEvent)
+  assert.equal(assistedEvent.effect, "ask")
+  assert.deepEqual(assistedEvent.metadata.assistedPermissions, {
+    source: "assisted",
+    icon: "△",
+    label: "Assisted Permissions",
+  })
+  if (typeof assistedCleanup === "function") await assistedCleanup()
+
+  const manual = makePluginContext({ mode: "manual" })
+  const manualCleanup = await plugin.setup(manual.context)
+  const manualEvent = makeEvent()
+  await manual.getEvaluate()!(manualEvent)
+  assert.equal(manualEvent.effect, "ask")
+  assert.equal(manualEvent.message, undefined)
+  assert.equal(manualEvent.metadata.assistedPermissions.source, "human")
+  if (typeof manualCleanup === "function") await manualCleanup()
+
+  const excluded = makePluginContext({ alwaysAskActions: ["shell"] })
+  const excludedCleanup = await plugin.setup(excluded.context)
+  const excludedEvent = makeEvent()
+  await excluded.getEvaluate()!(excludedEvent)
+  assert.equal(excludedEvent.effect, "ask")
+  assert.equal(excludedEvent.metadata.assistedPermissions.source, "policy")
+  if (typeof excludedCleanup === "function") await excludedCleanup()
+})
+
+test("permission hook leaves allowed requests without a pending approval annotation", async () => {
+  const harness = makePluginContext({})
+  const cleanup = await plugin.setup(harness.context)
+  const event = makeEvent({ effect: "ask" })
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "allow")
+  assert.equal(event.metadata.assistedPermissions, undefined)
+  if (typeof cleanup === "function") await cleanup()
+})
+
+test("tool hook annotates tool results with the approval source that authorized the call", async () => {
+  const harness = makePluginContext({}, "DENY: needs confirmation")
+  let toolHook: ((event: any) => Promise<void> | void) | undefined
+  harness.context.tool = {
+    hook: async (name: string, callback: (event: any) => Promise<void> | void) => {
+      assert.equal(name, "execute.after")
+      toolHook = callback
+      return { dispose: async () => {} }
+    },
+  }
+  const cleanup = await plugin.setup(harness.context)
+  const event = makeEvent()
+  await harness.getEvaluate()!(event)
+  assert.equal(event.effect, "ask")
+  assert.equal(toolHook !== undefined, true)
+
+  const result = { metadata: { existing: true } }
+  await toolHook!({
+    tool: "shell",
+    sessionID: "ses_1",
+    messageID: "m2",
+    id: "call_1",
+    input: {},
+    status: "completed",
+    result,
+  })
+  assert.deepEqual(result.metadata, {
+    existing: true,
+    approvalSource: "assisted",
+    assistedPermissions: {
+      source: "assisted",
+      icon: "△",
+      label: "Assisted Permissions",
+    },
+  })
+
+  // A completed policy allow (no pending permission) gets its own source.
+  const policyEvent = makeEvent({
+    effect: "allow",
+    action: "read",
+    resources: [".env.example"],
+    source: { type: "tool", messageID: "m3", id: "call_2" },
+  })
+  await harness.getEvaluate()!(policyEvent)
+  assert.equal(policyEvent.effect, "allow")
+  const policyResult: { metadata?: Record<string, unknown> } = {}
+  await toolHook!({
+    tool: "shell",
+    sessionID: "ses_1",
+    messageID: "m3",
+    id: "call_2",
+    input: {},
+    status: "completed",
+    result: policyResult,
+  })
+  assert.equal(policyResult.metadata?.assistedPermissions instanceof Object, true)
+  assert.equal((policyResult.metadata?.assistedPermissions as any).source, "policy")
+  if (typeof cleanup === "function") await cleanup()
+})
+
+test("tool hook annotates error metadata when a tool call fails", async () => {
+  const harness = makePluginContext({ mode: "manual" })
+  let toolHook: ((event: any) => Promise<void> | void) | undefined
+  harness.context.tool = {
+    hook: async (_name: string, callback: (event: any) => Promise<void> | void) => {
+      toolHook = callback
+      return { dispose: async () => {} }
+    },
+  }
+  const cleanup = await plugin.setup(harness.context)
+  await harness.getEvaluate()!(makeEvent())
+  const error = { message: "failed", metadata: { code: "EACCES" } }
+  await toolHook!({
+    tool: "shell",
+    sessionID: "ses_1",
+    messageID: "m2",
+    id: "call_1",
+    input: {},
+    status: "error",
+    error,
+  })
+  assert.deepEqual(error.metadata, {
+    code: "EACCES",
+    approvalSource: "human",
+    assistedPermissions: {
+      source: "human",
+      icon: "◉",
+      label: "Human approval",
+    },
+  })
+  if (typeof cleanup === "function") await cleanup()
+})

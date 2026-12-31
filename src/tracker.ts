@@ -1,3 +1,4 @@
+import type { ApprovalSource } from "./approval-source.js"
 import type { PermissionRequestSnapshot, PermissionRule } from "./types.js"
 
 export type RetainedDecisionSource = "human_response" | "assisted_approval"
@@ -6,6 +7,7 @@ export type RetainedDecisionResult = "approved" | "denied"
 export interface RetainedDecision {
   readonly sequence: number
   readonly source: RetainedDecisionSource
+  readonly approvalSource?: ApprovalSource
   readonly result: RetainedDecisionResult
   readonly reply?: "once" | "always" | "reject"
   readonly reason?: string
@@ -89,6 +91,7 @@ export class SessionTracker {
     this.append({
       sequence: ++this.sequence,
       source: "human_response",
+      approvalSource: "human",
       result: reply === "reject" ? "denied" : "approved",
       reply,
       request: pending.request,
@@ -123,6 +126,7 @@ export class SessionTracker {
     this.append({
       sequence: ++this.sequence,
       source: "assisted_approval",
+      approvalSource: "assisted",
       result,
       reason,
       ...(precedingHumanMessageCount !== undefined ? { precedingHumanMessageCount } : {}),
